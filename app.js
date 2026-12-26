@@ -43,7 +43,7 @@ const initials = (name) => (name || '?').split(' ').map(w=>w[0]).slice(0,2).join
 
 // ---------- auth ----------
 // All team logins share the @buildyourvision.com domain, so users type only their name.
-const LOGIN_DOMAIN = '@buildyourvision.com';
+const LOGIN_DOMAIN = '@bloxbuyz.com';
 
 $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
