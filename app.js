@@ -42,14 +42,22 @@ function relTime(d) {
 const initials = (name) => (name || '?').split(' ').map(w=>w[0]).slice(0,2).join('').toUpperCase();
 
 // ---------- auth ----------
+// All team logins share the @buildyourvision.com domain, so users type only their name.
+const LOGIN_DOMAIN = '@buildyourvision.com';
+
 $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const email = $('#login-email').value.trim();
+    let name = $('#login-email').value.trim().toLowerCase();
+    if (!name) return;
+    const email = name.includes('@') ? name : (name + LOGIN_DOMAIN);
     const password = $('#login-password').value;
     const err = $('#login-error');
     err.style.display = 'none';
     const { data, error } = await sb.auth.signInWithPassword({ email, password });
-    if (error) { err.textContent = error.message; err.style.display = 'block'; return; }
+    if (error) {
+        err.textContent = error.message.includes('Invalid') ? 'Wrong name or password.' : error.message;
+        err.style.display = 'block'; return;
+    }
     await onLogin(data.user);
 });
 
@@ -75,7 +83,7 @@ async function onLogin(user) {
     $('#app').style.display = 'flex';
     $('#user-avatar').textContent = initials(profile.full_name);
     $('#user-name').textContent = profile.full_name || profile.username;
-    $('#user-role').textContent = profile.role;
+    $('#user-role').textContent = profile.role === 'admin' ? 'Admin' : 'Team Member';
     if (profile.role !== 'admin') $$('.admin-only').forEach(el => el.style.display = 'none');
     await refreshCounts();
     navigateTo('dashboard');
@@ -675,7 +683,7 @@ async function renderAnalytics() {
                         <div class="user-avatar" style="width:40px;height:40px;font-size:14px">${initials(s.profile.full_name)}</div>
                         <div style="flex:1;min-width:0">
                             <div style="font-weight:700;color:#fff;font-size:15px">${h(s.profile.full_name)}</div>
-                            <div class="muted" style="font-size:11px;text-transform:capitalize">${h(s.profile.role)}</div>
+                            <div class="muted" style="font-size:11px">${s.profile.role === 'admin' ? 'Admin' : 'Team Member'}</div>
                         </div>
                         ${s.overdueIG + s.overdueFB > 0 ? `<span class="chip" style="background:rgba(251,191,36,.15);color:var(--warning)">${s.overdueIG + s.overdueFB} overdue</span>` : ''}
                     </div>
