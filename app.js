@@ -359,6 +359,80 @@ async function renderLeads() {
             return;
         }
 
+        // ---- INSTAGRAM 3-day outreach flow: Follow → Like posts → DM → Reply ----
+        if (currentChannelFilter === 'Instagram') {
+            // Map stage → step label, days-after-added, next action label
+            const STEPS = {
+                new:       { label: 'Followed',    nextAfterDays: 1, nextAction: 'Like 2-3 posts',  nextStage: 'contacted' },
+                contacted: { label: 'Liked posts', nextAfterDays: 1, nextAction: 'Send DM / offer', nextStage: 'engaged' },
+                engaged:   { label: 'DM sent',     nextAfterDays: 2, nextAction: 'Follow up DM',    nextStage: 'engaged' },
+                hot:       { label: 'Replied 🔥',  nextAfterDays: 0, nextAction: 'Close the deal',  nextStage: 'won' },
+                won:       { label: 'Won 🎉',      nextAfterDays: 0, nextAction: '—',               nextStage: null },
+                lost:      { label: 'Not interested', nextAfterDays: 0, nextAction: '—',            nextStage: null }
+            };
+            const t = today();
+            const dueToday = (lead) => {
+                const step = STEPS[lead.stage] || STEPS.new;
+                if (!step.nextStage) return false;
+                const base = lead.updated_at ? lead.updated_at.slice(0,10) : lead.created_at.slice(0,10);
+                const due = new Date(new Date(base).getTime() + step.nextAfterDays * 86400000).toISOString().slice(0,10);
+                return due <= t;
+            };
+            const showOnlyDue = window.igShowDueOnly || false;
+            const list = showOnlyDue ? filtered.filter(dueToday) : filtered;
+
+            $('#leads-rows').innerHTML = `
+                <div style="padding:14px 16px;background:rgba(139,92,246,.08);border-bottom:1px solid var(--border);display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+                    <strong style="color:#fff;font-size:13px">📷 IG 3-day flow:</strong>
+                    <span class="muted" style="font-size:12px">Day 1 Follow → Day 2 Like posts → Day 3 Send DM → Wait for reply</span>
+                    <label style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer">
+                        <input type="checkbox" id="ig-due-only" ${showOnlyDue?'checked':''} style="accent-color:var(--primary)">
+                        Show only brands ready for action today
+                    </label>
+                </div>
+                <table class="data">
+                    <thead><tr>
+                        <th>Brand</th><th>Handle</th><th>Campaign</th><th>Current step</th><th>Next action</th>
+                        ${isAdmin ? '<th>Owner</th>' : ''}<th>Added</th><th></th>
+                    </tr></thead>
+                    <tbody>
+                        ${list.length === 0 ? `<tr><td colspan="${isAdmin?8:7}" class="empty">${showOnlyDue ? 'Nothing due today — all brands are waiting for their next-day action.' : 'No Instagram brands yet. Click "+ Add Lead" to add some.'}</td></tr>` : ''}
+                        ${list.map(l => {
+                            const step = STEPS[l.stage] || STEPS.new;
+                            const due = dueToday(l);
+                            const owner = profilesCache[l.owner_id];
+                            const handle = l.instagram_handle ? (l.instagram_handle.startsWith('@') ? l.instagram_handle : '@'+l.instagram_handle.replace(/^https?:\/\/[^\/]+\//,'').replace(/\/$/,'')) : '—';
+                            const igUrl = l.instagram_handle ? (l.instagram_handle.startsWith('http') ? l.instagram_handle : 'https://instagram.com/'+l.instagram_handle.replace('@','')) : '#';
+                            const actionBtn = step.nextStage
+                                ? `<button class="btn-primary ig-advance" data-id="${l.id}" data-next="${step.nextStage}" style="padding:6px 10px;font-size:11px">${l.stage==='new'?'Mark liked ✓':l.stage==='contacted'?'Mark DM sent ✓':l.stage==='engaged'?'Mark replied 🔥':'Mark won ✓'}</button>`
+                                : '';
+                            return `<tr data-lead-id="${l.id}">
+                                <td><strong>${h(l.business_name)}</strong></td>
+                                <td>${l.instagram_handle ? `<a href="${h(igUrl)}" target="_blank" onclick="event.stopPropagation()" style="color:var(--primary)">${h(handle)}</a>` : '<span class="muted">—</span>'}</td>
+                                <td><span class="chip" style="background:rgba(139,92,246,.15);color:#a78bfa">${h(l.offer||'—')}</span></td>
+                                <td><span class="stage-badge stage-${h(l.stage)}">${step.label}</span></td>
+                                <td style="${due?'color:var(--warning);font-weight:600':''}">${due?'🔔 ':''}${step.nextAction}</td>
+                                ${isAdmin ? `<td>${h(owner ? (owner.full_name||owner.username) : '—')}</td>`:''}
+                                <td>${relTime(l.created_at)}</td>
+                                <td onclick="event.stopPropagation()">${actionBtn}</td>
+                            </tr>`;
+                        }).join('')}
+                    </tbody>
+                </table>
+            `;
+            $$('tr[data-lead-id]').forEach(r => r.addEventListener('click', () => openLeadDrawer(parseInt(r.dataset.leadId))));
+            $$('.ig-advance').forEach(b => b.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const id = parseInt(b.dataset.id);
+                const next = b.dataset.next;
+                await sb.from('leads').update({ stage: next, updated_at: new Date().toISOString() }).eq('id', id);
+                renderLeads();
+                refreshCounts();
+            }));
+            $('#ig-due-only').addEventListener('change', (e) => { window.igShowDueOnly = e.target.checked; refresh(); });
+            return;
+        }
+
         // ---- Default table for other channels ----
         $('#leads-rows').innerHTML = `
             <table class="data">
@@ -628,8 +702,57 @@ function openAddLeadModal(existing = null) {
     const defaultSource = currentChannelFilter || 'LinkedIn';
     const l = existing || { stage: 'new', priority: 'normal', offer: 'Blox Buys', source: defaultSource };
 
+    // ---- SIMPLE Instagram form (brand, handle, campaign) ----
+    const inInstagram = (currentChannelFilter === 'Instagram') || (isEdit && existing && existing.source === 'Instagram');
+    if (inInstagram) {
+        openModal(isEdit ? 'Edit Instagram brand' : 'New Instagram brand', `
+            <form id="lead-form">
+                <div style="padding:12px;background:rgba(139,92,246,.08);border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:16px;font-size:12px;color:var(--text-muted)">
+                    <strong style="color:#fff">3-day outreach flow:</strong> Day 1 Follow → Day 2 Like 2-3 posts → Day 3 Send DM / offer
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Brand name *</label><input name="business_name" required value="${h(l.business_name||'')}" placeholder="e.g. Mike's Tyres"></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Instagram handle or URL *</label><input name="instagram_handle" required value="${h(l.instagram_handle||'')}" placeholder="@mikes_tyres or instagram.com/mikes_tyres"></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Campaign *</label><select name="offer" required>${CAMPAIGNS.map(c=>`<option ${l.offer===c?'selected':''}>${c}</option>`).join('')}</select></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Notes (optional)</label><textarea name="notes" rows="2" placeholder="What they do, why they're a fit, etc.">${h(l.notes||'')}</textarea></div>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">${isEdit ? 'Save' : 'Add brand (Day 1: Followed)'}</button>
+                    <button type="button" class="btn-ghost" id="cancel-modal">Cancel</button>
+                </div>
+            </form>
+        `);
+        $('#cancel-modal').addEventListener('click', closeModal);
+        $('#lead-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fd = Object.fromEntries(new FormData(e.target).entries());
+            fd.source = 'Instagram';
+            if (isEdit) {
+                fd.updated_at = new Date().toISOString();
+                await sb.from('leads').update(fd).eq('id', existing.id);
+            } else {
+                fd.owner_id = currentUser.id;
+                fd.stage = 'new'; // "Followed"
+                const { data, error } = await sb.from('leads').insert(fd).select().single();
+                if (error) return alert(error.message);
+                closeModal(); refreshCounts();
+                return navigateTo('leads', 'Instagram');
+            }
+            closeModal(); refreshCounts();
+            if ($('#drawer').style.display !== 'none') openLeadDrawer(existing.id);
+            else navigateTo('leads', 'Instagram');
+        });
+        return;
+    }
+
     // ---- SIMPLE LinkedIn form (person, email, bio only) ----
-    const inLinkedIn = (currentChannelFilter === 'LinkedIn') || (isEdit && existing.source === 'LinkedIn');
+    const inLinkedIn = (currentChannelFilter === 'LinkedIn') || (isEdit && existing && existing.source === 'LinkedIn');
     if (inLinkedIn) {
         openModal(isEdit ? 'Edit LinkedIn contact' : 'New LinkedIn contact', `
             <form id="lead-form">
