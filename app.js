@@ -9,7 +9,10 @@ let profilesCache = {};
 
 const STAGES = ['new','contacted','engaged','hot','won','lost'];
 const CHANNELS = ['LinkedIn','Instagram','Facebook','Facebook Group','Email','Phone','WhatsApp','Other'];
-const OFFERS = ['Blox Buys','WP MCP','Both'];
+const OFFERS = ['Blox Buys','Claude WP MCP','Both'];
+const CAMPAIGNS = OFFERS; // alias — "Campaign" is how we talk about it in the UI
+// Legacy 'WP MCP' is treated as 'Claude WP MCP' when matching
+const normalizeCampaign = (v) => v === 'WP MCP' ? 'Claude WP MCP' : v;
 const SOURCES = ['LinkedIn','Instagram','Facebook Group','Facebook','Google Search','Referral','Cold Email List','Other'];
 const TOUCH_STATUSES = ['sent','seen','replied','positive','no_reply','rejected'];
 const PRIORITIES = ['low','normal','high'];
@@ -306,7 +309,7 @@ async function renderLeads() {
                 <input type="search" id="q" placeholder="${simpleMode ? 'Search by name, email, bio…' : 'Search business, contact, email…'}" value="${h(leadsFilters.q)}">
                 ${simpleMode ? '' : `<select id="stage"><option value="">All stages</option>${STAGES.map(s=>`<option ${leadsFilters.stage===s?'selected':''}>${s}</option>`).join('')}</select>`}
                 ${channelScoped ? '' : `<select id="source"><option value="">All sources</option>${SOURCES.map(s=>`<option ${leadsFilters.source===s?'selected':''}>${s}</option>`).join('')}</select>`}
-                ${simpleMode ? '' : `<select id="offer"><option value="">All offers</option>${OFFERS.map(o=>`<option ${leadsFilters.offer===o?'selected':''}>${o}</option>`).join('')}</select>`}
+                <select id="offer"><option value="">All campaigns</option>${OFFERS.map(o=>`<option ${leadsFilters.offer===o?'selected':''}>${o}</option>`).join('')}</select>
                 ${isAdmin ? `<select id="owner"><option value="">All reps</option>${reps.map(r=>`<option value="${h(r.id)}" ${leadsFilters.owner===r.id?'selected':''}>${h(r.full_name||r.username)}</option>`).join('')}</select>` : ''}
                 <button class="btn-ghost" id="clear-filters">Reset</button>
             </div>
@@ -326,23 +329,25 @@ async function renderLeads() {
             const q2 = leadsFilters.q.toLowerCase();
             filtered = rows.filter(r => [r.business_name,r.contact_name,r.email,r.linkedin_url,r.phone,r.bio].some(f => (f||'').toLowerCase().includes(q2)));
         }
-        // ---- LinkedIn simple mode: just Person, Email, Bio, Time ----
+        // ---- LinkedIn simple mode: Person, Email, Bio, Campaign, Time ----
         if (currentChannelFilter === 'LinkedIn') {
             $('#leads-rows').innerHTML = `
                 <table class="data">
                     <thead><tr>
-                        <th>Person name</th><th>Email</th><th>Bio</th>
+                        <th>Person name</th><th>Email</th><th>Bio</th><th>Campaign</th>
                         ${isAdmin ? '<th>Owner</th>' : ''}<th>Added</th>
                     </tr></thead>
                     <tbody>
-                        ${filtered.length === 0 ? `<tr><td colspan="${isAdmin?5:4}" class="empty">No LinkedIn leads yet. Click "+ Add Lead" to add one.</td></tr>` : ''}
+                        ${filtered.length === 0 ? `<tr><td colspan="${isAdmin?6:5}" class="empty">No LinkedIn leads yet. Click "+ Add Lead" to add one.</td></tr>` : ''}
                         ${filtered.map(l => {
                             const owner = profilesCache[l.owner_id];
                             const bioShort = (l.bio || '').length > 80 ? h(l.bio.slice(0,80)) + '…' : h(l.bio || '');
+                            const campaignChip = l.offer ? `<span class="chip" style="background:rgba(139,92,246,.15);color:#a78bfa">${h(l.offer)}</span>` : '<span class="muted">—</span>';
                             return `<tr data-lead-id="${l.id}">
                                 <td><strong>${h(l.contact_name || l.business_name || '—')}</strong></td>
                                 <td>${l.email ? `<a href="mailto:${h(l.email)}" onclick="event.stopPropagation()" style="color:var(--primary)">${h(l.email)}</a>` : '<span class="muted">—</span>'}</td>
-                                <td style="color:var(--text-muted);max-width:360px">${bioShort || '<span class="muted">—</span>'}</td>
+                                <td style="color:var(--text-muted);max-width:320px">${bioShort || '<span class="muted">—</span>'}</td>
+                                <td>${campaignChip}</td>
                                 ${isAdmin ? `<td>${h(owner ? (owner.full_name||owner.username) : '—')}</td>` : ''}
                                 <td>${relTime(l.created_at)}</td>
                             </tr>`;
@@ -358,7 +363,7 @@ async function renderLeads() {
         $('#leads-rows').innerHTML = `
             <table class="data">
                 <thead><tr>
-                    <th>Business</th><th>Contact</th><th>Channels</th><th>Stage</th><th>Source</th><th>Offer</th>
+                    <th>Business</th><th>Contact</th><th>Channels</th><th>Stage</th><th>Source</th><th>Campaign</th>
                     ${isAdmin?'<th>Owner</th>':''}<th>Updated</th>
                 </tr></thead>
                 <tbody>
@@ -532,7 +537,7 @@ async function openLeadDrawer(leadId) {
                 ${infoField('Instagram', lead.instagram_handle, lead.instagram_handle && lead.instagram_handle.startsWith('http') ? lead.instagram_handle : (lead.instagram_handle ? 'https://instagram.com/'+lead.instagram_handle.replace('@','') : null))}
                 ${infoField('Facebook', lead.facebook_url ? 'View page' : null, lead.facebook_url)}
                 ${infoField('Source', lead.source)}
-                ${infoField('Offer', lead.offer)}
+                ${infoField('Campaign', lead.offer)}
                 ${infoField('Industry', lead.industry)}
                 ${infoField('Location', lead.location)}
                 ${infoField('Est. value', lead.estimated_value ? '$'+Number(lead.estimated_value).toLocaleString() : null)}
@@ -637,6 +642,9 @@ function openAddLeadModal(existing = null) {
                 <div class="form-row form-row-full">
                     <div class="form-field"><label>Bio</label><textarea name="bio" rows="4" placeholder="Headline / title / short bio from their LinkedIn profile">${h(l.bio||'')}</textarea></div>
                 </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Campaign *</label><select name="offer" required>${CAMPAIGNS.map(c=>`<option ${l.offer===c?'selected':''}>${c}</option>`).join('')}</select></div>
+                </div>
                 <div class="form-actions">
                     <button type="submit" class="btn-primary">${isEdit ? 'Save' : 'Add contact'}</button>
                     <button type="button" class="btn-ghost" id="cancel-modal">Cancel</button>
@@ -656,7 +664,6 @@ function openAddLeadModal(existing = null) {
             } else {
                 fd.owner_id = currentUser.id;
                 fd.stage = 'new';
-                fd.offer = 'Blox Buys';
                 const { data, error } = await sb.from('leads').insert(fd).select().single();
                 if (error) return alert(error.message);
                 closeModal(); refreshCounts();
@@ -692,7 +699,7 @@ function openAddLeadModal(existing = null) {
             </div>
             <div class="form-row form-row-3">
                 <div class="form-field"><label>Source</label><select name="source">${SOURCES.map(s=>`<option ${l.source===s?'selected':''}>${s}</option>`).join('')}</select></div>
-                <div class="form-field"><label>Offer</label><select name="offer">${OFFERS.map(o=>`<option ${l.offer===o?'selected':''}>${o}</option>`).join('')}</select></div>
+                <div class="form-field"><label>Campaign</label><select name="offer">${OFFERS.map(o=>`<option ${l.offer===o?'selected':''}>${o}</option>`).join('')}</select></div>
                 <div class="form-field"><label>Industry</label><input name="industry" value="${h(l.industry||'')}"></div>
             </div>
             <div class="form-row form-row-3">
