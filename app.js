@@ -359,6 +359,80 @@ async function renderLeads() {
             return;
         }
 
+        // ---- FACEBOOK GROUP flow: Post → 3 days → Check comments → Reach out ----
+        if (currentChannelFilter === 'Facebook Group') {
+            const t = today();
+            const daysSince = (d) => Math.floor((new Date(t) - new Date(d.slice(0,10))) / 86400000);
+            const dueToCheck = (lead) => lead.stage === 'new' && daysSince(lead.created_at) >= 3;
+            const showOnlyDue = window.fbShowDueOnly || false;
+            const list = showOnlyDue ? filtered.filter(dueToCheck) : filtered;
+
+            $('#leads-rows').innerHTML = `
+                <div style="padding:14px 16px;background:rgba(139,92,246,.08);border-bottom:1px solid var(--border);display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+                    <strong style="color:#fff;font-size:13px">👥 FB Group flow:</strong>
+                    <span class="muted" style="font-size:12px">Post today → wait 3 days → check comments → reach out to interested people</span>
+                    <label style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer">
+                        <input type="checkbox" id="fb-due-only" ${showOnlyDue?'checked':''} style="accent-color:var(--primary)">
+                        Show only posts ready to check (3+ days old)
+                    </label>
+                </div>
+                <table class="data">
+                    <thead><tr>
+                        <th>Group</th><th>Post</th><th>Campaign</th><th>Comments</th><th>Status</th>
+                        ${isAdmin ? '<th>Owner</th>' : ''}<th>Posted</th><th></th>
+                    </tr></thead>
+                    <tbody>
+                        ${list.length === 0 ? `<tr><td colspan="${isAdmin?8:7}" class="empty">${showOnlyDue ? 'Nothing to check yet — all posts are less than 3 days old.' : 'No FB group posts logged yet. Click "+ Add Lead" to log one.'}</td></tr>` : ''}
+                        ${list.map(l => {
+                            const owner = profilesCache[l.owner_id];
+                            const due = dueToCheck(l);
+                            const statusLabel = l.stage === 'new' ? (due ? '🔔 Ready to check' : `Waiting (day ${daysSince(l.created_at)} of 3)`)
+                                              : l.stage === 'contacted' ? '✓ Checked'
+                                              : l.stage === 'engaged' ? '💬 Found leads'
+                                              : l.stage === 'hot' ? '🔥 Reached out'
+                                              : l.stage === 'won' ? '🎉 Closed'
+                                              : 'Dead';
+                            const actionBtn = l.stage === 'new' && due
+                                ? `<button class="btn-primary fb-check" data-id="${l.id}" style="padding:6px 10px;font-size:11px">Log comments</button>`
+                                : l.stage === 'contacted'
+                                ? `<button class="btn-primary fb-reached" data-id="${l.id}" style="padding:6px 10px;font-size:11px">Marked leads</button>`
+                                : '';
+                            return `<tr data-lead-id="${l.id}">
+                                <td><strong>${h(l.business_name)}</strong>${l.facebook_url?` <a href="${h(l.facebook_url)}" target="_blank" onclick="event.stopPropagation()" style="color:var(--primary);font-size:11px">↗</a>`:''}</td>
+                                <td>${l.post_url ? `<a href="${h(l.post_url)}" target="_blank" onclick="event.stopPropagation()" style="color:var(--primary);font-size:12px">View post ↗</a>` : '<span class="muted">—</span>'}</td>
+                                <td><span class="chip" style="background:rgba(139,92,246,.15);color:#a78bfa">${h(l.offer||'—')}</span></td>
+                                <td style="font-weight:600;color:${(l.comments_count||0)>0?'var(--success)':'var(--text-muted)'}">${l.comments_count||0}</td>
+                                <td>${statusLabel}</td>
+                                ${isAdmin ? `<td>${h(owner ? (owner.full_name||owner.username) : '—')}</td>`:''}
+                                <td>${relTime(l.created_at)}</td>
+                                <td onclick="event.stopPropagation()">${actionBtn}</td>
+                            </tr>`;
+                        }).join('')}
+                    </tbody>
+                </table>
+            `;
+            $$('tr[data-lead-id]').forEach(r => r.addEventListener('click', () => openLeadDrawer(parseInt(r.dataset.leadId))));
+            $$('.fb-check').forEach(b => b.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const n = prompt('How many comments did the post get?');
+                if (n === null) return;
+                const count = parseInt(n) || 0;
+                await sb.from('leads').update({
+                    comments_count: count,
+                    stage: count > 0 ? 'engaged' : 'contacted',
+                    updated_at: new Date().toISOString()
+                }).eq('id', parseInt(b.dataset.id));
+                renderLeads(); refreshCounts();
+            }));
+            $$('.fb-reached').forEach(b => b.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                await sb.from('leads').update({ stage: 'hot', updated_at: new Date().toISOString() }).eq('id', parseInt(b.dataset.id));
+                renderLeads(); refreshCounts();
+            }));
+            $('#fb-due-only').addEventListener('change', (e) => { window.fbShowDueOnly = e.target.checked; refresh(); });
+            return;
+        }
+
         // ---- INSTAGRAM 3-day outreach flow: Follow → Like posts → DM → Reply ----
         if (currentChannelFilter === 'Instagram') {
             // Map stage → step label, days-after-added, next action label
@@ -701,6 +775,58 @@ function openAddLeadModal(existing = null) {
     const isEdit = !!existing;
     const defaultSource = currentChannelFilter || 'LinkedIn';
     const l = existing || { stage: 'new', priority: 'normal', offer: 'Blox Buys', source: defaultSource };
+
+    // ---- SIMPLE Facebook Group form (group link + post link + campaign) ----
+    const inFBGroup = (currentChannelFilter === 'Facebook Group') || (isEdit && existing && existing.source === 'Facebook Group');
+    if (inFBGroup) {
+        openModal(isEdit ? 'Edit Facebook Group post' : 'New Facebook Group post', `
+            <form id="lead-form">
+                <div style="padding:12px;background:rgba(139,92,246,.08);border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:16px;font-size:12px;color:var(--text-muted)">
+                    <strong style="color:#fff">Flow:</strong> Post today → wait 3 days → check comments → reach out to anyone interested
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Group name *</label><input name="business_name" required value="${h(l.business_name||'')}" placeholder="e.g. UK Small Business Owners"></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Group URL *</label><input name="facebook_url" required value="${h(l.facebook_url||'')}" placeholder="https://facebook.com/groups/..."></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Your post URL *</label><input name="post_url" required value="${h(l.post_url||'')}" placeholder="https://facebook.com/groups/.../posts/..."></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Campaign *</label><select name="offer" required>${CAMPAIGNS.map(c=>`<option ${l.offer===c?'selected':''}>${c}</option>`).join('')}</select></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Notes (optional)</label><textarea name="notes" rows="2" placeholder="What the post was about, hook used, etc.">${h(l.notes||'')}</textarea></div>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">${isEdit ? 'Save' : 'Log post'}</button>
+                    <button type="button" class="btn-ghost" id="cancel-modal">Cancel</button>
+                </div>
+            </form>
+        `);
+        $('#cancel-modal').addEventListener('click', closeModal);
+        $('#lead-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fd = Object.fromEntries(new FormData(e.target).entries());
+            fd.source = 'Facebook Group';
+            if (isEdit) {
+                fd.updated_at = new Date().toISOString();
+                await sb.from('leads').update(fd).eq('id', existing.id);
+            } else {
+                fd.owner_id = currentUser.id;
+                fd.stage = 'new';
+                const { data, error } = await sb.from('leads').insert(fd).select().single();
+                if (error) return alert(error.message);
+                closeModal(); refreshCounts();
+                return navigateTo('leads', 'Facebook Group');
+            }
+            closeModal(); refreshCounts();
+            if ($('#drawer').style.display !== 'none') openLeadDrawer(existing.id);
+            else navigateTo('leads', 'Facebook Group');
+        });
+        return;
+    }
 
     // ---- SIMPLE Instagram form (brand, handle, campaign) ----
     const inInstagram = (currentChannelFilter === 'Instagram') || (isEdit && existing && existing.source === 'Instagram');
