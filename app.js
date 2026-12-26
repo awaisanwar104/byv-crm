@@ -298,14 +298,15 @@ async function renderLeads() {
     const isAdmin = currentProfile.role === 'admin';
     const reps = Object.values(profilesCache);
     const channelScoped = !!currentChannelFilter;
+    const simpleMode = currentChannelFilter === 'LinkedIn';
     container.innerHTML = `
         <div class="table-wrap">
             <div class="table-toolbar">
-                ${channelScoped ? `<span class="chip" style="background:var(--primary-light);color:var(--primary-dark);padding:6px 12px;font-size:12px">📌 Scoped to: ${h(currentChannelFilter)}</span>` : ''}
-                <input type="search" id="q" placeholder="Search business, contact, email…" value="${h(leadsFilters.q)}">
-                <select id="stage"><option value="">All stages</option>${STAGES.map(s=>`<option ${leadsFilters.stage===s?'selected':''}>${s}</option>`).join('')}</select>
+                ${channelScoped ? `<span class="chip" style="background:var(--primary-light);color:#a78bfa;padding:6px 12px;font-size:12px;border:1px solid var(--border)">📌 ${h(currentChannelFilter)}</span>` : ''}
+                <input type="search" id="q" placeholder="${simpleMode ? 'Search by name, email, bio…' : 'Search business, contact, email…'}" value="${h(leadsFilters.q)}">
+                ${simpleMode ? '' : `<select id="stage"><option value="">All stages</option>${STAGES.map(s=>`<option ${leadsFilters.stage===s?'selected':''}>${s}</option>`).join('')}</select>`}
                 ${channelScoped ? '' : `<select id="source"><option value="">All sources</option>${SOURCES.map(s=>`<option ${leadsFilters.source===s?'selected':''}>${s}</option>`).join('')}</select>`}
-                <select id="offer"><option value="">All offers</option>${OFFERS.map(o=>`<option ${leadsFilters.offer===o?'selected':''}>${o}</option>`).join('')}</select>
+                ${simpleMode ? '' : `<select id="offer"><option value="">All offers</option>${OFFERS.map(o=>`<option ${leadsFilters.offer===o?'selected':''}>${o}</option>`).join('')}</select>`}
                 ${isAdmin ? `<select id="owner"><option value="">All reps</option>${reps.map(r=>`<option value="${h(r.id)}" ${leadsFilters.owner===r.id?'selected':''}>${h(r.full_name||r.username)}</option>`).join('')}</select>` : ''}
                 <button class="btn-ghost" id="clear-filters">Reset</button>
             </div>
@@ -323,8 +324,37 @@ async function renderLeads() {
         let filtered = rows;
         if (leadsFilters.q) {
             const q2 = leadsFilters.q.toLowerCase();
-            filtered = rows.filter(r => [r.business_name,r.contact_name,r.email,r.linkedin_url,r.phone].some(f => (f||'').toLowerCase().includes(q2)));
+            filtered = rows.filter(r => [r.business_name,r.contact_name,r.email,r.linkedin_url,r.phone,r.bio].some(f => (f||'').toLowerCase().includes(q2)));
         }
+        // ---- LinkedIn simple mode: just Person, Email, Bio, Time ----
+        if (currentChannelFilter === 'LinkedIn') {
+            $('#leads-rows').innerHTML = `
+                <table class="data">
+                    <thead><tr>
+                        <th>Person name</th><th>Email</th><th>Bio</th>
+                        ${isAdmin ? '<th>Owner</th>' : ''}<th>Added</th>
+                    </tr></thead>
+                    <tbody>
+                        ${filtered.length === 0 ? `<tr><td colspan="${isAdmin?5:4}" class="empty">No LinkedIn leads yet. Click "+ Add Lead" to add one.</td></tr>` : ''}
+                        ${filtered.map(l => {
+                            const owner = profilesCache[l.owner_id];
+                            const bioShort = (l.bio || '').length > 80 ? h(l.bio.slice(0,80)) + '…' : h(l.bio || '');
+                            return `<tr data-lead-id="${l.id}">
+                                <td><strong>${h(l.contact_name || l.business_name || '—')}</strong></td>
+                                <td>${l.email ? `<a href="mailto:${h(l.email)}" onclick="event.stopPropagation()" style="color:var(--primary)">${h(l.email)}</a>` : '<span class="muted">—</span>'}</td>
+                                <td style="color:var(--text-muted);max-width:360px">${bioShort || '<span class="muted">—</span>'}</td>
+                                ${isAdmin ? `<td>${h(owner ? (owner.full_name||owner.username) : '—')}</td>` : ''}
+                                <td>${relTime(l.created_at)}</td>
+                            </tr>`;
+                        }).join('')}
+                    </tbody>
+                </table>
+            `;
+            $$('tr[data-lead-id]').forEach(r => r.addEventListener('click', () => openLeadDrawer(parseInt(r.dataset.leadId))));
+            return;
+        }
+
+        // ---- Default table for other channels ----
         $('#leads-rows').innerHTML = `
             <table class="data">
                 <thead><tr>
@@ -509,9 +539,13 @@ async function openLeadDrawer(leadId) {
                 ${infoField('Next follow-up', lead.next_follow_up ? fmtDate(lead.next_follow_up) : null)}
             </div>
 
+            ${lead.bio ? `<div class="drawer-section">
+                <div class="drawer-section-title">Bio</div>
+                <div style="padding:12px;background:rgba(0,0,0,.2);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;white-space:pre-wrap;color:var(--text)">${h(lead.bio)}</div>
+            </div>` : ''}
             ${lead.notes ? `<div class="drawer-section">
                 <div class="drawer-section-title">Notes</div>
-                <div style="padding:12px;background:#f8fafc;border-radius:var(--radius-sm);font-size:13px;white-space:pre-wrap">${h(lead.notes)}</div>
+                <div style="padding:12px;background:rgba(0,0,0,.2);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;white-space:pre-wrap;color:var(--text)">${h(lead.notes)}</div>
             </div>` : ''}
 
             <div class="drawer-section">
@@ -588,6 +622,53 @@ function openAddLeadModal(existing = null) {
     const isEdit = !!existing;
     const defaultSource = currentChannelFilter || 'LinkedIn';
     const l = existing || { stage: 'new', priority: 'normal', offer: 'Blox Buys', source: defaultSource };
+
+    // ---- SIMPLE LinkedIn form (person, email, bio only) ----
+    const inLinkedIn = (currentChannelFilter === 'LinkedIn') || (isEdit && existing.source === 'LinkedIn');
+    if (inLinkedIn) {
+        openModal(isEdit ? 'Edit LinkedIn contact' : 'New LinkedIn contact', `
+            <form id="lead-form">
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Person name *</label><input name="contact_name" required value="${h(l.contact_name||'')}" placeholder="Full name from LinkedIn"></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Email</label><input name="email" type="email" value="${h(l.email||'')}" placeholder="their@email.com"></div>
+                </div>
+                <div class="form-row form-row-full">
+                    <div class="form-field"><label>Bio</label><textarea name="bio" rows="4" placeholder="Headline / title / short bio from their LinkedIn profile">${h(l.bio||'')}</textarea></div>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">${isEdit ? 'Save' : 'Add contact'}</button>
+                    <button type="button" class="btn-ghost" id="cancel-modal">Cancel</button>
+                </div>
+            </form>
+        `);
+        $('#cancel-modal').addEventListener('click', closeModal);
+        $('#lead-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fd = Object.fromEntries(new FormData(e.target).entries());
+            // business_name falls back to person name so it isn't empty
+            fd.business_name = fd.contact_name;
+            fd.source = 'LinkedIn';
+            if (isEdit) {
+                fd.updated_at = new Date().toISOString();
+                await sb.from('leads').update(fd).eq('id', existing.id);
+            } else {
+                fd.owner_id = currentUser.id;
+                fd.stage = 'new';
+                fd.offer = 'Blox Buys';
+                const { data, error } = await sb.from('leads').insert(fd).select().single();
+                if (error) return alert(error.message);
+                closeModal(); refreshCounts();
+                return navigateTo('leads', 'LinkedIn');
+            }
+            closeModal(); refreshCounts();
+            if ($('#drawer').style.display !== 'none') openLeadDrawer(existing.id);
+            else navigateTo('leads', 'LinkedIn');
+        });
+        return;
+    }
+    // ---- Default full form for other channels ----
     openModal(isEdit ? 'Edit Lead' : 'New Lead', `
         <form id="lead-form">
             <div class="form-row form-row-full">
