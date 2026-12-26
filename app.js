@@ -1,0 +1,698 @@
+// ================================================================
+// BYV CRM v2 — Build Your Vision (Netlify + Supabase)
+// ================================================================
+const { createClient } = supabase;
+const sb = createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey);
+
+let currentUser = null, currentProfile = null;
+let profilesCache = {};
+
+const STAGES = ['new','contacted','engaged','hot','won','lost'];
+const CHANNELS = ['LinkedIn','Instagram','Facebook','Facebook Group','Email','Phone','WhatsApp','Other'];
+const OFFERS = ['Blox Buys','WP MCP','Both'];
+const SOURCES = ['LinkedIn','Instagram','Facebook Group','Facebook','Google Search','Referral','Cold Email List','Other'];
+const TOUCH_STATUSES = ['sent','seen','replied','positive','no_reply','rejected'];
+const PRIORITIES = ['low','normal','high'];
+
+// ---------- helpers ----------
+const $  = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+const h  = (s) => (s == null ? '' : String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])));
+const today = () => new Date().toISOString().slice(0,10);
+const daysAgo = (d) => Math.floor((new Date(today()) - new Date(d)) / 86400000);
+function fmtDate(d) {
+    if (!d) return '';
+    const date = new Date(d);
+    return date.toLocaleDateString('en-US', { month:'short', day:'numeric', year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+}
+function relTime(d) {
+    if (!d) return '';
+    const diff = Date.now() - new Date(d).getTime();
+    const s = Math.floor(diff / 1000);
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.floor(s/60)}m ago`;
+    if (s < 86400) return `${Math.floor(s/3600)}h ago`;
+    const days = Math.floor(s/86400);
+    if (days < 7) return `${days}d ago`;
+    return fmtDate(d);
+}
+const initials = (name) => (name || '?').split(' ').map(w=>w[0]).slice(0,2).join('').toUpperCase();
+
+// ---------- auth ----------
+$('#login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = $('#login-email').value.trim();
+    const password = $('#login-password').value;
+    const err = $('#login-error');
+    err.style.display = 'none';
+    const { data, error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) { err.textContent = error.message; err.style.display = 'block'; return; }
+    await onLogin(data.user);
+});
+
+$('#logout-btn').addEventListener('click', async (e) => {
+    e.preventDefault();
+    await sb.auth.signOut();
+    location.reload();
+});
+
+async function onLogin(user) {
+    currentUser = user;
+    const { data: profile } = await sb.from('profiles').select('*').eq('id', user.id).single();
+    if (!profile) {
+        $('#login-error').textContent = 'No profile for this user. Check Supabase setup.';
+        $('#login-error').style.display = 'block';
+        return;
+    }
+    currentProfile = profile;
+    const { data: all } = await sb.from('profiles').select('*');
+    (all || []).forEach(p => profilesCache[p.id] = p);
+
+    $('#login-screen').style.display = 'none';
+    $('#app').style.display = 'flex';
+    $('#user-avatar').textContent = initials(profile.full_name);
+    $('#user-name').textContent = profile.full_name || profile.username;
+    $('#user-role').textContent = profile.role;
+    if (profile.role !== 'admin') $$('.admin-only').forEach(el => el.style.display = 'none');
+    await refreshCounts();
+    navigateTo('dashboard');
+}
+
+// Nav
+$$('.nav-item[data-view]').forEach(a => a.addEventListener('click', (e) => {
+    e.preventDefault();
+    navigateTo(a.dataset.view, a.dataset.channel || null);
+}));
+$('#add-lead-btn').addEventListener('click', () => openAddLeadModal());
+$('#modal-close').addEventListener('click', closeModal);
+$('#modal-overlay').addEventListener('click', (e) => { if (e.target === $('#modal-overlay')) closeModal(); });
+
+// Mobile sidebar toggle
+const toggleSidebar = (open) => {
+    const s = $('#sidebar'), b = $('#sidebar-backdrop');
+    const willOpen = open === undefined ? !s.classList.contains('open') : open;
+    s.classList.toggle('open', willOpen);
+    b.classList.toggle('open', willOpen);
+};
+$('#hamburger-btn').addEventListener('click', () => toggleSidebar());
+$('#sidebar-backdrop').addEventListener('click', () => toggleSidebar(false));
+// Close sidebar on nav click (mobile only)
+$$('.nav-item').forEach(a => a.addEventListener('click', () => {
+    if (window.innerWidth <= 768) toggleSidebar(false);
+}));
+
+let currentChannelFilter = null; // null means "all"
+
+function navigateTo(view, channel = null) {
+    $$('.nav-item').forEach(n => n.classList.remove('active'));
+    if (view === 'leads') {
+        const sel = channel ? `.nav-item[data-view="leads"][data-channel="${channel}"]` : `.nav-item[data-view="leads"][data-channel="__all__"]`;
+        const el = $(sel); if (el) el.classList.add('active');
+    } else {
+        const navEl = $(`.nav-item[data-view="${view}"]:not([data-channel])`);
+        if (navEl) navEl.classList.add('active');
+    }
+    currentChannelFilter = (channel && channel !== '__all__') ? channel : null;
+    const channelTitles = {
+        'LinkedIn': ['LinkedIn Leads', 'Businesses you are targeting through LinkedIn'],
+        'Instagram': ['Instagram Leads', 'Businesses you are targeting through Instagram DMs'],
+        'Facebook Group': ['Facebook Group Leads', 'Leads from your Facebook group outreach'],
+        'Facebook': ['Facebook Page Leads', 'Leads found via Facebook pages'],
+        'Cold Email List': ['Email List Leads', 'Businesses from your cold email research'],
+        'Referral': ['Referral Leads', 'Leads referred to you']
+    };
+    const titles = {
+        dashboard: ['Dashboard', 'Your day at a glance'],
+        pipeline: ['Pipeline', 'Drag leads across stages'],
+        leads: currentChannelFilter ? channelTitles[currentChannelFilter] : ['All Leads', 'Your full prospect database across every channel'],
+        followups: ['Follow-ups', 'Leads that need attention'],
+        analytics: ['Analytics', 'Team and channel performance']
+    };
+    const [title, subtitle] = titles[view] || ['', ''];
+    $('#page-title').textContent = title;
+    $('#page-subtitle').textContent = subtitle;
+    const views = { dashboard: renderDashboard, pipeline: renderPipeline, leads: renderLeads, followups: renderFollowUps, analytics: renderAnalytics };
+    (views[view] || renderDashboard)();
+}
+
+// Auto-login
+(async () => {
+    const { data } = await sb.auth.getSession();
+    if (data.session) await onLogin(data.session.user);
+})();
+
+async function refreshCounts() {
+    const { data: all = [] } = await sb.from('leads').select('source,next_follow_up');
+    const L = all || [];
+    const countBy = (src) => L.filter(l => l.source === src).length;
+    $('#nav-leads-count').textContent = L.length;
+    $('#nav-linkedin-count').textContent = countBy('LinkedIn');
+    $('#nav-instagram-count').textContent = countBy('Instagram');
+    $('#nav-fbgroup-count').textContent = countBy('Facebook Group');
+    $('#nav-facebook-count').textContent = countBy('Facebook');
+    $('#nav-email-count').textContent = countBy('Cold Email List');
+    $('#nav-referral-count').textContent = countBy('Referral');
+    const t = today();
+    $('#nav-followups-count').textContent = L.filter(l => l.next_follow_up && l.next_follow_up <= t).length;
+}
+
+// ================================================================
+// DASHBOARD
+// ================================================================
+async function renderDashboard() {
+    const container = $('#view-container');
+    container.innerHTML = '<p class="muted">Loading…</p>';
+    const { data: leads } = await sb.from('leads').select('*');
+    const { data: touches } = await sb.from('touches').select('*');
+    const L = leads || [], T = touches || [];
+    const t = today();
+
+    const stats = {
+        total: L.length,
+        hot: L.filter(l => l.stage === 'hot').length,
+        won: L.filter(l => l.stage === 'won').length,
+        followUpsToday: L.filter(l => l.next_follow_up && l.next_follow_up <= t).length,
+        touchesToday: T.filter(x => x.touch_date === t).length,
+        repliesTotal: T.filter(x => ['replied','positive'].includes(x.status)).length,
+        replyRate: T.length ? (100 * T.filter(x => ['replied','positive'].includes(x.status)).length / T.length).toFixed(1) : 0,
+        pipelineValue: L.filter(l => !['won','lost'].includes(l.stage)).reduce((s,l)=>s+(+l.estimated_value||0),0)
+    };
+
+    const hotLeads = L.filter(l => l.stage === 'hot').sort((a,b)=>new Date(b.updated_at)-new Date(a.updated_at)).slice(0,5);
+    const dueFollowUps = L.filter(l => l.next_follow_up && l.next_follow_up <= t).sort((a,b)=>a.next_follow_up.localeCompare(b.next_follow_up)).slice(0,5);
+    const recentTouches = T.sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)).slice(0,5);
+
+    container.innerHTML = `
+        <div class="stats-grid">
+            <div class="stat-card"><div class="stat-label">Total leads</div><div class="stat-value">${stats.total}</div></div>
+            <div class="stat-card"><div class="stat-label">Hot 🔥</div><div class="stat-value">${stats.hot}</div><div class="stat-sub">Need closing</div></div>
+            <div class="stat-card"><div class="stat-label">Won 🎉</div><div class="stat-value">${stats.won}</div></div>
+            <div class="stat-card"><div class="stat-label">Follow-ups due</div><div class="stat-value">${stats.followUpsToday}</div><div class="stat-sub ${stats.followUpsToday>0?'neg':''}">${stats.followUpsToday>0?'Overdue':'All caught up'}</div></div>
+            <div class="stat-card"><div class="stat-label">Touches today</div><div class="stat-value">${stats.touchesToday}</div></div>
+            <div class="stat-card"><div class="stat-label">Reply rate</div><div class="stat-value">${stats.replyRate}%</div><div class="stat-sub">${stats.repliesTotal} total replies</div></div>
+            <div class="stat-card"><div class="stat-label">Pipeline value</div><div class="stat-value">$${stats.pipelineValue.toLocaleString()}</div></div>
+        </div>
+
+        <div class="panels-grid">
+            <div class="panel">
+                <div class="panel-header"><h3>🔥 Hot leads</h3><a href="#" data-goto="pipeline">View all →</a></div>
+                <div class="panel-body">${hotLeads.length ? hotLeads.map(l => leadRowHtml(l)).join('') : '<div class="panel-empty">No hot leads yet. Push leads to Hot in the Pipeline view.</div>'}</div>
+            </div>
+            <div class="panel">
+                <div class="panel-header"><h3>⏰ Follow-ups due</h3><a href="#" data-goto="followups">View all →</a></div>
+                <div class="panel-body">${dueFollowUps.length ? dueFollowUps.map(l => leadRowHtml(l, 'next_follow_up')).join('') : '<div class="panel-empty">No overdue follow-ups.</div>'}</div>
+            </div>
+            <div class="panel">
+                <div class="panel-header"><h3>📨 Recent activity</h3></div>
+                <div class="panel-body">${recentTouches.length ? recentTouches.map(t => touchRowHtml(t, L)).join('') : '<div class="panel-empty">No activity yet. Log an outreach from any lead.</div>'}</div>
+            </div>
+        </div>
+    `;
+    $$('[data-goto]').forEach(a => a.addEventListener('click', (e)=>{ e.preventDefault(); navigateTo(a.dataset.goto); }));
+    $$('.panel-row[data-lead-id]').forEach(r => r.addEventListener('click', () => openLeadDrawer(parseInt(r.dataset.leadId))));
+}
+
+function leadRowHtml(l, dateField='updated_at') {
+    const dateVal = dateField === 'next_follow_up' ? l.next_follow_up : l.updated_at;
+    return `<div class="panel-row" data-lead-id="${l.id}">
+        <div class="panel-row-main">
+            <div class="panel-row-title">${h(l.business_name)}</div>
+            <div class="panel-row-sub">${h(l.contact_name || '')} · ${h(l.source || '—')} · ${fmtDate(dateVal)}</div>
+        </div>
+        <span class="stage-badge stage-${h(l.stage)}">${h(l.stage)}</span>
+    </div>`;
+}
+function touchRowHtml(t, leads) {
+    const lead = leads.find(l => l.id === t.lead_id);
+    return `<div class="panel-row" data-lead-id="${t.lead_id}">
+        <div class="panel-row-main">
+            <div class="panel-row-title">${h(lead ? lead.business_name : 'Unknown')}</div>
+            <div class="panel-row-sub">${h(t.channel)} · ${h(t.status)} · ${relTime(t.created_at)}</div>
+        </div>
+    </div>`;
+}
+
+// ================================================================
+// PIPELINE (KANBAN)
+// ================================================================
+let pipelineChannelFilter = '';
+async function renderPipeline() {
+    const container = $('#view-container');
+    container.innerHTML = '<p class="muted">Loading…</p>';
+    let q = sb.from('leads').select('*').order('updated_at', { ascending: false });
+    if (pipelineChannelFilter) q = q.eq('source', pipelineChannelFilter);
+    const { data: leads } = await q;
+    const byStage = Object.fromEntries(STAGES.map(s => [s, []]));
+    (leads || []).forEach(l => (byStage[l.stage] || byStage.new).push(l));
+
+    container.innerHTML = `
+    <div style="margin-bottom:16px;display:flex;gap:10px;align-items:center">
+        <label class="muted" style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.05em">Channel:</label>
+        <select id="pipe-channel" style="padding:7px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:#fff">
+            <option value="">All channels</option>
+            ${SOURCES.map(s=>`<option ${pipelineChannelFilter===s?'selected':''}>${s}</option>`).join('')}
+        </select>
+    </div>
+    <div class="kanban">
+        ${STAGES.map(stage => `
+            <div class="kanban-col" data-stage="${stage}" ondragover="event.preventDefault()" ondrop="window.onKanbanDrop(event,'${stage}')">
+                <div class="kanban-col-header">
+                    <div class="kanban-col-title">${stage}</div>
+                    <div class="kanban-col-count">${byStage[stage].length}</div>
+                </div>
+                ${byStage[stage].map(l => `
+                    <div class="kanban-card stage-${h(l.stage)}" draggable="true" data-lead-id="${l.id}"
+                         ondragstart="event.dataTransfer.setData('text', ${l.id})">
+                        <div class="kanban-card-title">${h(l.business_name)}</div>
+                        <div class="kanban-card-sub">${h(l.contact_name || l.email || '—')}</div>
+                        <div class="kanban-card-meta">
+                            ${l.offer ? `<span class="chip">${h(l.offer)}</span>` : ''}
+                            ${l.source ? `<span class="chip">${h(l.source)}</span>` : ''}
+                            ${l.priority === 'high' ? `<span class="chip priority-high">High priority</span>` : ''}
+                        </div>
+                    </div>
+                `).join('') || '<div class="panel-empty" style="padding:20px 8px;font-size:12px">Drop leads here</div>'}
+            </div>
+        `).join('')}
+    </div>`;
+    $$('.kanban-card').forEach(c => c.addEventListener('click', () => openLeadDrawer(parseInt(c.dataset.leadId))));
+    $('#pipe-channel').addEventListener('change', (e) => { pipelineChannelFilter = e.target.value; renderPipeline(); });
+}
+
+window.onKanbanDrop = async (e, newStage) => {
+    e.preventDefault();
+    const leadId = parseInt(e.dataTransfer.getData('text'));
+    if (!leadId) return;
+    await sb.from('leads').update({ stage: newStage, updated_at: new Date().toISOString() }).eq('id', leadId);
+    renderPipeline();
+    refreshCounts();
+};
+
+// ================================================================
+// ALL LEADS (TABLE)
+// ================================================================
+let leadsFilters = { q: '', stage: '', source: '', offer: '', owner: '' };
+
+async function renderLeads() {
+    const container = $('#view-container');
+    const isAdmin = currentProfile.role === 'admin';
+    const reps = Object.values(profilesCache);
+    const channelScoped = !!currentChannelFilter;
+    container.innerHTML = `
+        <div class="table-wrap">
+            <div class="table-toolbar">
+                ${channelScoped ? `<span class="chip" style="background:var(--primary-light);color:var(--primary-dark);padding:6px 12px;font-size:12px">📌 Scoped to: ${h(currentChannelFilter)}</span>` : ''}
+                <input type="search" id="q" placeholder="Search business, contact, email…" value="${h(leadsFilters.q)}">
+                <select id="stage"><option value="">All stages</option>${STAGES.map(s=>`<option ${leadsFilters.stage===s?'selected':''}>${s}</option>`).join('')}</select>
+                ${channelScoped ? '' : `<select id="source"><option value="">All sources</option>${SOURCES.map(s=>`<option ${leadsFilters.source===s?'selected':''}>${s}</option>`).join('')}</select>`}
+                <select id="offer"><option value="">All offers</option>${OFFERS.map(o=>`<option ${leadsFilters.offer===o?'selected':''}>${o}</option>`).join('')}</select>
+                ${isAdmin ? `<select id="owner"><option value="">All reps</option>${reps.map(r=>`<option value="${h(r.id)}" ${leadsFilters.owner===r.id?'selected':''}>${h(r.full_name||r.username)}</option>`).join('')}</select>` : ''}
+                <button class="btn-ghost" id="clear-filters">Reset</button>
+            </div>
+            <div id="leads-rows"><p class="muted" style="padding:20px">Loading…</p></div>
+        </div>
+    `;
+    const refresh = async () => {
+        let q = sb.from('leads').select('*').order('updated_at', { ascending: false });
+        if (currentChannelFilter) q = q.eq('source', currentChannelFilter);
+        if (leadsFilters.stage) q = q.eq('stage', leadsFilters.stage);
+        if (!currentChannelFilter && leadsFilters.source) q = q.eq('source', leadsFilters.source);
+        if (leadsFilters.offer) q = q.eq('offer', leadsFilters.offer);
+        if (leadsFilters.owner) q = q.eq('owner_id', leadsFilters.owner);
+        const { data: rows = [] } = await q;
+        let filtered = rows;
+        if (leadsFilters.q) {
+            const q2 = leadsFilters.q.toLowerCase();
+            filtered = rows.filter(r => [r.business_name,r.contact_name,r.email,r.linkedin_url,r.phone].some(f => (f||'').toLowerCase().includes(q2)));
+        }
+        $('#leads-rows').innerHTML = `
+            <table class="data">
+                <thead><tr>
+                    <th>Business</th><th>Contact</th><th>Channels</th><th>Stage</th><th>Source</th><th>Offer</th>
+                    ${isAdmin?'<th>Owner</th>':''}<th>Updated</th>
+                </tr></thead>
+                <tbody>
+                    ${filtered.length === 0 ? `<tr><td colspan="${isAdmin?8:7}" class="empty">No leads match these filters. Click "+ Add Lead" to add your first one.</td></tr>` : ''}
+                    ${filtered.map(l => {
+                        const channels = [];
+                        if (l.email) channels.push('<span class="chip channel-Email">Email</span>');
+                        if (l.linkedin_url) channels.push('<span class="chip channel-LinkedIn">LinkedIn</span>');
+                        if (l.instagram_handle) channels.push('<span class="chip channel-Instagram">IG</span>');
+                        if (l.facebook_url) channels.push('<span class="chip channel-Facebook">FB</span>');
+                        if (l.phone) channels.push('<span class="chip channel-WhatsApp">Phone</span>');
+                        const owner = profilesCache[l.owner_id];
+                        return `<tr data-lead-id="${l.id}">
+                            <td><strong>${h(l.business_name)}</strong></td>
+                            <td>${h(l.contact_name || l.email || '—')}</td>
+                            <td>${channels.join(' ') || '<span class="muted">—</span>'}</td>
+                            <td><span class="stage-badge stage-${h(l.stage)}">${h(l.stage)}</span></td>
+                            <td>${h(l.source || '—')}</td>
+                            <td>${h(l.offer || '—')}</td>
+                            ${isAdmin ? `<td>${h(owner ? (owner.full_name||owner.username) : '—')}</td>`:''}
+                            <td>${relTime(l.updated_at)}</td>
+                        </tr>`;
+                    }).join('')}
+                </tbody>
+            </table>
+        `;
+        $$('tr[data-lead-id]').forEach(r => r.addEventListener('click', () => openLeadDrawer(parseInt(r.dataset.leadId))));
+    };
+    ['q','stage','source','offer','owner'].forEach(id => {
+        const el = $('#'+id); if (!el) return;
+        el.addEventListener('input', () => { leadsFilters[id] = el.value; refresh(); });
+        el.addEventListener('change', () => { leadsFilters[id] = el.value; refresh(); });
+    });
+    $('#clear-filters').addEventListener('click', () => { leadsFilters = { q:'',stage:'',source:'',offer:'',owner:'' }; renderLeads(); });
+    refresh();
+}
+
+// ================================================================
+// FOLLOW-UPS
+// ================================================================
+async function renderFollowUps() {
+    const container = $('#view-container');
+    const { data: rows = [] } = await sb.from('leads').select('*').not('next_follow_up','is',null).order('next_follow_up');
+    const t = today();
+    const overdue = rows.filter(l => l.next_follow_up < t);
+    const todayList = rows.filter(l => l.next_follow_up === t);
+    const upcoming = rows.filter(l => l.next_follow_up > t);
+    const section = (title, list, emoji) => `
+        <div class="panel" style="margin-bottom:16px">
+            <div class="panel-header"><h3>${emoji} ${title} <span class="muted">(${list.length})</span></h3></div>
+            <div class="panel-body">
+                ${list.length === 0 ? '<div class="panel-empty">Nothing here.</div>' : list.map(l => `
+                    <div class="panel-row" data-lead-id="${l.id}">
+                        <div class="panel-row-main">
+                            <div class="panel-row-title">${h(l.business_name)}</div>
+                            <div class="panel-row-sub">${h(l.contact_name || '')} · ${h(l.source || '—')} · due ${fmtDate(l.next_follow_up)}</div>
+                        </div>
+                        <span class="stage-badge stage-${h(l.stage)}">${h(l.stage)}</span>
+                    </div>
+                `).join('')}
+            </div>
+        </div>`;
+    container.innerHTML = section('Overdue', overdue, '🔴') + section('Today', todayList, '📅') + section('Upcoming', upcoming, '📆');
+    $$('.panel-row[data-lead-id]').forEach(r => r.addEventListener('click', () => openLeadDrawer(parseInt(r.dataset.leadId))));
+}
+
+// ================================================================
+// ANALYTICS (admin)
+// ================================================================
+async function renderAnalytics() {
+    const container = $('#view-container');
+    container.innerHTML = '<p class="muted">Loading…</p>';
+    const { data: leads = [] } = await sb.from('leads').select('*');
+    const { data: touches = [] } = await sb.from('touches').select('*');
+
+    const sevenAgo = new Date(Date.now() - 7*86400000).toISOString().slice(0,10);
+    const byRep = {};
+    (leads || []).forEach(l => {
+        const p = profilesCache[l.owner_id]; const name = p ? (p.full_name||p.username) : '—';
+        if (!byRep[name]) byRep[name] = { leads: 0, touches: 0, replies: 0, hot: 0, won: 0, touches7: 0 };
+        byRep[name].leads++;
+        if (l.stage === 'hot') byRep[name].hot++;
+        if (l.stage === 'won') byRep[name].won++;
+    });
+    (touches || []).forEach(t => {
+        const p = profilesCache[t.user_id]; const name = p ? (p.full_name||p.username) : '—';
+        if (!byRep[name]) byRep[name] = { leads: 0, touches: 0, replies: 0, hot: 0, won: 0, touches7: 0 };
+        byRep[name].touches++;
+        if (t.touch_date >= sevenAgo) byRep[name].touches7++;
+        if (['replied','positive'].includes(t.status)) byRep[name].replies++;
+    });
+
+    const group = (arr, key) => {
+        const o = {};
+        arr.forEach(x => {
+            const k = key(x); if (!k) return;
+            if (!o[k]) o[k] = { total: 0, replies: 0 };
+            o[k].total++;
+            if (['replied','positive'].includes(x.status)) o[k].replies++;
+        });
+        return o;
+    };
+    const byChannel = group(touches || [], t => t.channel);
+    const bySource  = group(leads  || [], l => l.source);
+
+    const table = (title, headers, rows) => `
+        <div class="panel" style="margin-bottom:16px">
+            <div class="panel-header"><h3>${title}</h3></div>
+            <div style="padding:0 0 8px">
+                <table class="data">
+                    <thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead>
+                    <tbody>${rows.length?rows.join(''):`<tr><td colspan="${headers.length}" class="empty">No data yet.</td></tr>`}</tbody>
+                </table>
+            </div>
+        </div>`;
+
+    const repRows = Object.entries(byRep).sort((a,b)=>b[1].touches-a[1].touches).map(([n,v])=>{
+        const rate = v.touches ? (100*v.replies/v.touches).toFixed(1) : 0;
+        return `<tr><td><strong>${h(n)}</strong></td><td>${v.leads}</td><td>${v.touches7}</td><td>${v.touches}</td><td>${v.replies}</td><td>${rate}%</td><td>${v.hot}</td><td>${v.won}</td></tr>`;
+    });
+    const chRows = Object.entries(byChannel).sort((a,b)=>b[1].total-a[1].total).map(([k,v])=>{
+        const rate = v.total ? (100*v.replies/v.total).toFixed(1) : 0;
+        return `<tr><td>${h(k)}</td><td>${v.total}</td><td>${v.replies}</td><td>${rate}%</td></tr>`;
+    });
+    const srcRows = Object.entries(bySource).sort((a,b)=>b[1].total-a[1].total).map(([k,v])=>`<tr><td>${h(k)}</td><td>${v.total}</td></tr>`);
+
+    container.innerHTML =
+        table('Performance by rep', ['Rep','Leads','Touches (7d)','Touches total','Replies','Reply rate','Hot','Won'], repRows) +
+        table('By outreach channel', ['Channel','Touches','Replies','Reply rate'], chRows) +
+        table('By lead source', ['Source','Leads'], srcRows);
+}
+
+// ================================================================
+// LEAD DRAWER (DETAIL + TOUCHES TIMELINE)
+// ================================================================
+async function openLeadDrawer(leadId) {
+    const { data: lead, error } = await sb.from('leads').select('*').eq('id', leadId).single();
+    if (error) { alert(error.message); return; }
+    const { data: touches = [] } = await sb.from('touches').select('*').eq('lead_id', leadId).order('touch_date', { ascending: false }).order('id', { ascending: false });
+
+    const infoField = (label, value, link) => `<div class="info-field">
+        <div class="info-label">${label}</div>
+        <div class="info-value">${value ? (link ? `<a href="${h(link)}" target="_blank" rel="noopener">${h(value)}</a>` : h(value)) : '<span class="muted">—</span>'}</div>
+    </div>`;
+
+    const drawer = $('#drawer');
+    drawer.innerHTML = `
+        <div class="drawer-header">
+            <div>
+                <h2>${h(lead.business_name)}</h2>
+                <div class="sub">${h(lead.contact_name || 'No contact name')} · <span class="stage-badge stage-${h(lead.stage)}">${h(lead.stage)}</span></div>
+            </div>
+            <button class="drawer-close" id="drawer-close">✕</button>
+        </div>
+        <div class="drawer-body">
+            <div class="form-actions" style="margin-bottom:16px;margin-top:0">
+                <button class="btn-primary" id="log-touch-btn">+ Log Touch</button>
+                <button class="btn-ghost" id="edit-lead-btn">Edit lead</button>
+                <select id="quick-stage" style="padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius-sm)">
+                    ${STAGES.map(s=>`<option ${lead.stage===s?'selected':''}>${s}</option>`).join('')}
+                </select>
+                <button class="btn-ghost" id="quick-fu">Set follow-up</button>
+                <button class="btn-danger" id="delete-lead-btn" style="margin-left:auto">Delete</button>
+            </div>
+
+            <div class="info-grid">
+                ${infoField('Email', lead.email, lead.email ? 'mailto:'+lead.email : null)}
+                ${infoField('Phone', lead.phone, lead.phone ? 'tel:'+lead.phone : null)}
+                ${infoField('Website', lead.website, lead.website)}
+                ${infoField('LinkedIn', lead.linkedin_url ? 'View profile' : null, lead.linkedin_url)}
+                ${infoField('Instagram', lead.instagram_handle, lead.instagram_handle && lead.instagram_handle.startsWith('http') ? lead.instagram_handle : (lead.instagram_handle ? 'https://instagram.com/'+lead.instagram_handle.replace('@','') : null))}
+                ${infoField('Facebook', lead.facebook_url ? 'View page' : null, lead.facebook_url)}
+                ${infoField('Source', lead.source)}
+                ${infoField('Offer', lead.offer)}
+                ${infoField('Industry', lead.industry)}
+                ${infoField('Location', lead.location)}
+                ${infoField('Est. value', lead.estimated_value ? '$'+Number(lead.estimated_value).toLocaleString() : null)}
+                ${infoField('Next follow-up', lead.next_follow_up ? fmtDate(lead.next_follow_up) : null)}
+            </div>
+
+            ${lead.notes ? `<div class="drawer-section">
+                <div class="drawer-section-title">Notes</div>
+                <div style="padding:12px;background:#f8fafc;border-radius:var(--radius-sm);font-size:13px;white-space:pre-wrap">${h(lead.notes)}</div>
+            </div>` : ''}
+
+            <div class="drawer-section">
+                <div class="drawer-section-title">Outreach Timeline <span class="muted" style="text-transform:none;font-weight:400">${touches.length} touches</span></div>
+                ${touches.length === 0 ? '<div class="panel-empty">No touches yet. Click "+ Log Touch" to add the first one.</div>' : `
+                <div class="timeline">
+                    ${touches.map(t => {
+                        const who = profilesCache[t.user_id]; const whoName = who ? (who.full_name||who.username) : '—';
+                        return `<div class="timeline-item">
+                            <div class="timeline-head">
+                                <div>
+                                    <span class="chip channel-${h(t.channel.replace(' ',''))}">${h(t.channel)}</span>
+                                    <span class="chip">${h(t.status)}</span>
+                                    ${t.template_version ? `<span class="chip">tmpl ${h(t.template_version)}</span>`:''}
+                                </div>
+                                <div class="timeline-date">${fmtDate(t.touch_date)} · by ${h(whoName)}</div>
+                            </div>
+                            ${t.message ? `<div class="timeline-msg">${h(t.message)}</div>` : ''}
+                            ${t.proof_link ? `<div style="margin-top:6px"><a href="${h(t.proof_link)}" target="_blank" style="color:var(--primary);font-size:12px">View proof →</a></div>` : ''}
+                            <div style="margin-top:6px"><a href="#" class="delete-touch" data-id="${t.id}" style="font-size:11px;color:var(--danger)">Delete</a></div>
+                        </div>`;
+                    }).join('')}
+                </div>`}
+            </div>
+        </div>
+    `;
+    $('#drawer-overlay').style.display = 'block';
+    drawer.style.display = 'block';
+
+    $('#drawer-close').addEventListener('click', closeDrawer);
+    $('#drawer-overlay').addEventListener('click', closeDrawer);
+    $('#log-touch-btn').addEventListener('click', () => openLogTouchModal(lead));
+    $('#edit-lead-btn').addEventListener('click', () => openAddLeadModal(lead));
+    $('#quick-stage').addEventListener('change', async (e) => {
+        await sb.from('leads').update({ stage: e.target.value, updated_at: new Date().toISOString() }).eq('id', lead.id);
+        openLeadDrawer(lead.id); refreshCounts();
+    });
+    $('#quick-fu').addEventListener('click', async () => {
+        const date = prompt('Follow-up date (YYYY-MM-DD) — leave empty to clear:', lead.next_follow_up || '');
+        if (date === null) return;
+        await sb.from('leads').update({ next_follow_up: date || null }).eq('id', lead.id);
+        openLeadDrawer(lead.id); refreshCounts();
+    });
+    $('#delete-lead-btn').addEventListener('click', async () => {
+        if (!confirm(`Delete lead "${lead.business_name}" and all its touches?`)) return;
+        await sb.from('leads').delete().eq('id', lead.id);
+        closeDrawer(); refreshCounts();
+        navigateTo($('.nav-item.active').dataset.view || 'leads');
+    });
+    $$('.delete-touch').forEach(a => a.addEventListener('click', async (e) => {
+        e.preventDefault();
+        if (!confirm('Delete this touch?')) return;
+        await sb.from('touches').delete().eq('id', parseInt(a.dataset.id));
+        openLeadDrawer(lead.id);
+    }));
+}
+
+function closeDrawer() {
+    $('#drawer').style.display = 'none';
+    $('#drawer-overlay').style.display = 'none';
+}
+
+// ================================================================
+// MODALS
+// ================================================================
+function openModal(title, bodyHtml) {
+    $('#modal-title').textContent = title;
+    $('#modal-body').innerHTML = bodyHtml;
+    $('#modal-overlay').style.display = 'flex';
+}
+function closeModal() { $('#modal-overlay').style.display = 'none'; }
+
+function openAddLeadModal(existing = null) {
+    const isEdit = !!existing;
+    const defaultSource = currentChannelFilter || 'LinkedIn';
+    const l = existing || { stage: 'new', priority: 'normal', offer: 'Blox Buys', source: defaultSource };
+    openModal(isEdit ? 'Edit Lead' : 'New Lead', `
+        <form id="lead-form">
+            <div class="form-row form-row-full">
+                <div class="form-field"><label>Business name *</label><input name="business_name" required value="${h(l.business_name||'')}"></div>
+            </div>
+            <div class="form-row">
+                <div class="form-field"><label>Contact name</label><input name="contact_name" value="${h(l.contact_name||'')}"></div>
+                <div class="form-field"><label>Email</label><input name="email" type="email" value="${h(l.email||'')}"></div>
+            </div>
+            <div class="form-row">
+                <div class="form-field"><label>Phone / WhatsApp</label><input name="phone" value="${h(l.phone||'')}"></div>
+                <div class="form-field"><label>Website</label><input name="website" value="${h(l.website||'')}"></div>
+            </div>
+            <div class="form-row">
+                <div class="form-field"><label>LinkedIn URL</label><input name="linkedin_url" value="${h(l.linkedin_url||'')}"></div>
+                <div class="form-field"><label>Instagram @handle or URL</label><input name="instagram_handle" value="${h(l.instagram_handle||'')}"></div>
+            </div>
+            <div class="form-row">
+                <div class="form-field"><label>Facebook URL</label><input name="facebook_url" value="${h(l.facebook_url||'')}"></div>
+                <div class="form-field"><label>Location</label><input name="location" value="${h(l.location||'')}"></div>
+            </div>
+            <div class="form-row form-row-3">
+                <div class="form-field"><label>Source</label><select name="source">${SOURCES.map(s=>`<option ${l.source===s?'selected':''}>${s}</option>`).join('')}</select></div>
+                <div class="form-field"><label>Offer</label><select name="offer">${OFFERS.map(o=>`<option ${l.offer===o?'selected':''}>${o}</option>`).join('')}</select></div>
+                <div class="form-field"><label>Industry</label><input name="industry" value="${h(l.industry||'')}"></div>
+            </div>
+            <div class="form-row form-row-3">
+                <div class="form-field"><label>Stage</label><select name="stage">${STAGES.map(s=>`<option ${l.stage===s?'selected':''}>${s}</option>`).join('')}</select></div>
+                <div class="form-field"><label>Priority</label><select name="priority">${PRIORITIES.map(p=>`<option ${l.priority===p?'selected':''}>${p}</option>`).join('')}</select></div>
+                <div class="form-field"><label>Est. value ($)</label><input name="estimated_value" type="number" value="${h(l.estimated_value||0)}"></div>
+            </div>
+            <div class="form-row">
+                <div class="form-field"><label>Next follow-up</label><input name="next_follow_up" type="date" value="${h(l.next_follow_up||'')}"></div>
+                <div class="form-field"></div>
+            </div>
+            <div class="form-row form-row-full">
+                <div class="form-field"><label>Notes</label><textarea name="notes" rows="3">${h(l.notes||'')}</textarea></div>
+            </div>
+            <div class="form-actions">
+                <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Create lead'}</button>
+                <button type="button" class="btn-ghost" id="cancel-modal">Cancel</button>
+            </div>
+        </form>
+    `);
+    $('#cancel-modal').addEventListener('click', closeModal);
+    $('#lead-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target).entries());
+        if (!fd.next_follow_up) fd.next_follow_up = null;
+        fd.estimated_value = parseFloat(fd.estimated_value) || 0;
+        if (isEdit) {
+            fd.updated_at = new Date().toISOString();
+            await sb.from('leads').update(fd).eq('id', existing.id);
+        } else {
+            fd.owner_id = currentUser.id;
+            const { data, error } = await sb.from('leads').insert(fd).select().single();
+            if (error) return alert(error.message);
+            closeModal(); refreshCounts();
+            return openLeadDrawer(data.id);
+        }
+        closeModal(); refreshCounts();
+        if ($('#drawer').style.display !== 'none') openLeadDrawer(existing.id);
+        else navigateTo($('.nav-item.active').dataset.view || 'leads');
+    });
+}
+
+function openLogTouchModal(lead) {
+    openModal(`Log touch for ${lead.business_name}`, `
+        <form id="touch-form">
+            <div class="form-row form-row-3">
+                <div class="form-field"><label>Date *</label><input name="touch_date" type="date" required value="${today()}"></div>
+                <div class="form-field"><label>Channel *</label><select name="channel" required>${CHANNELS.map(c=>`<option>${c}</option>`).join('')}</select></div>
+                <div class="form-field"><label>Status</label><select name="status">${TOUCH_STATUSES.map(s=>`<option>${s}</option>`).join('')}</select></div>
+            </div>
+            <div class="form-row">
+                <div class="form-field"><label>Template version</label><input name="template_version" placeholder="v1, v2…"></div>
+                <div class="form-field"><label>Proof link (screenshot/post URL)</label><input name="proof_link"></div>
+            </div>
+            <div class="form-row form-row-full">
+                <div class="form-field"><label>Message sent / notes</label><textarea name="message" rows="4" placeholder="Paste the message you sent, or notes about the conversation…"></textarea></div>
+            </div>
+            <div class="form-row">
+                <div class="form-field"><label>Update lead stage to</label><select name="new_stage"><option value="">(keep current)</option>${STAGES.map(s=>`<option>${s}</option>`).join('')}</select></div>
+                <div class="form-field"><label>Next follow-up</label><input name="next_follow_up" type="date"></div>
+            </div>
+            <div class="form-actions">
+                <button type="submit" class="btn-primary">Save touch</button>
+                <button type="button" class="btn-ghost" id="cancel-modal">Cancel</button>
+            </div>
+        </form>
+    `);
+    $('#cancel-modal').addEventListener('click', closeModal);
+    $('#touch-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target).entries());
+        const { new_stage, next_follow_up, ...touch } = fd;
+        touch.lead_id = lead.id;
+        touch.user_id = currentUser.id;
+        const { error } = await sb.from('touches').insert(touch);
+        if (error) return alert(error.message);
+        const leadUpdate = { updated_at: new Date().toISOString() };
+        if (new_stage) leadUpdate.stage = new_stage;
+        if (next_follow_up) leadUpdate.next_follow_up = next_follow_up;
+        if (new_stage || next_follow_up) await sb.from('leads').update(leadUpdate).eq('id', lead.id);
+        closeModal(); refreshCounts();
+        openLeadDrawer(lead.id);
+    });
+}

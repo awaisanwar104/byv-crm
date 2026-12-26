@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BYV CRM — Build Your Vision</title>
+<link rel="stylesheet" href="style.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="login-screen" class="login-body">
+    <div class="login-box">
+        <div class="login-logo">BYV</div>
+        <h1>Build Your Vision CRM</h1>
+        <p class="sub">Sign in to continue</p>
+        <div id="login-error" class="error" style="display:none"></div>
+        <form id="login-form">
+            <label>Email</label>
+            <input type="email" id="login-email" required autofocus placeholder="you@buildyourvision.com">
+            <label>Password</label>
+            <input type="password" id="login-password" required>
+            <button type="submit">Sign in →</button>
+        </form>
+    </div>
+</div>
+
+<!-- APP -->
+<div id="app" style="display:none">
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+    <aside class="sidebar" id="sidebar">
+        <div class="brand">
+            <div class="brand-logo">BYV</div>
+            <div class="brand-name">BYV CRM</div>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title">Workspace</div>
+            <nav>
+                <a href="#" class="nav-item active" data-view="dashboard"><span>📊</span> Dashboard</a>
+                <a href="#" class="nav-item" data-view="pipeline"><span>🎯</span> Pipeline</a>
+                <a href="#" class="nav-item" data-view="followups"><span>⏰</span> Follow-ups <span class="count" id="nav-followups-count">0</span></a>
+                <a href="#" class="nav-item admin-only" data-view="analytics"><span>📈</span> Analytics</a>
+            </nav>
+
+            <div class="nav-section-title" style="margin-top:20px">Channels</div>
+            <nav>
+                <a href="#" class="nav-item" data-view="leads" data-channel="LinkedIn"><span>💼</span> LinkedIn <span class="count" id="nav-linkedin-count">0</span></a>
+                <a href="#" class="nav-item" data-view="leads" data-channel="Instagram"><span>📷</span> Instagram <span class="count" id="nav-instagram-count">0</span></a>
+                <a href="#" class="nav-item" data-view="leads" data-channel="Facebook Group"><span>👥</span> Facebook Groups <span class="count" id="nav-fbgroup-count">0</span></a>
+                <a href="#" class="nav-item" data-view="leads" data-channel="Facebook"><span>📘</span> Facebook Pages <span class="count" id="nav-facebook-count">0</span></a>
+                <a href="#" class="nav-item" data-view="leads" data-channel="Cold Email List"><span>📧</span> Email Lists <span class="count" id="nav-email-count">0</span></a>
+                <a href="#" class="nav-item" data-view="leads" data-channel="Referral"><span>🤝</span> Referrals <span class="count" id="nav-referral-count">0</span></a>
+                <a href="#" class="nav-item" data-view="leads" data-channel="__all__"><span>📋</span> All Leads <span class="count" id="nav-leads-count">0</span></a>
+            </nav>
+        </div>
+
+        <div class="user-block">
+            <div class="user-avatar" id="user-avatar">?</div>
+            <div class="user-info">
+                <div class="user-name" id="user-name">—</div>
+                <div class="user-role" id="user-role">—</div>
+            </div>
+            <a href="#" id="logout-btn" class="logout" title="Log out">↩</a>
+        </div>
+    </aside>
+
+    <main class="main">
+        <header class="topbar">
+            <button class="hamburger" id="hamburger-btn" aria-label="Menu">☰</button>
+            <div class="topbar-left">
+                <h1 id="page-title">Dashboard</h1>
+                <p id="page-subtitle" class="muted">Your day at a glance</p>
+            </div>
+            <div class="topbar-right">
+                <button class="btn-primary" id="add-lead-btn"><span class="btn-full">+ Add Lead</span><span class="btn-short">+ Lead</span></button>
+            </div>
+        </header>
+
+        <div class="view-container" id="view-container"></div>
+    </main>
+</div>
+
+<!-- LEAD DETAIL DRAWER -->
+<div id="drawer-overlay" class="drawer-overlay" style="display:none"></div>
+<aside id="drawer" class="drawer" style="display:none"></aside>
+
+<!-- ADD LEAD MODAL -->
+<div id="modal-overlay" class="modal-overlay" style="display:none">
+    <div class="modal">
+        <div class="modal-header">
+            <h2 id="modal-title">New Lead</h2>
+            <button class="modal-close" id="modal-close">✕</button>
+        </div>
+        <div class="modal-body" id="modal-body"></div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
