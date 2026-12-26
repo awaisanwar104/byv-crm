@@ -672,11 +672,19 @@ async function renderAnalytics() {
 
     const channelsList = ['LinkedIn','Instagram','Facebook Group','Facebook','Cold Email List','Referral'];
 
+    // Events grouped by rep for the per-rep activity list inside each card
+    const eventsByUser = {};
+    events.forEach(e => {
+        if (!eventsByUser[e.user_id]) eventsByUser[e.user_id] = [];
+        eventsByUser[e.user_id].push(e);
+    });
+
     container.innerHTML = `
         <!-- Per-rep comparison cards -->
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:24px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;margin-bottom:24px">
             ${repStats.map(s => {
                 const rate = s.touchesTotal ? (100 * s.replies / s.touchesTotal).toFixed(0) : 0;
+                const myEvents = (eventsByUser[s.profile.id] || []).slice(0, 10);
                 return `
                 <div class="panel" style="padding:0">
                     <div style="padding:18px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px">
@@ -698,16 +706,27 @@ async function renderAnalytics() {
                         <div><div class="muted" style="font-size:10px;text-transform:uppercase">Hot</div><div style="color:var(--danger);font-weight:600">${s.hot}</div></div>
                         <div><div class="muted" style="font-size:10px;text-transform:uppercase">Won</div><div style="color:var(--success);font-weight:600">${s.won}</div></div>
                     </div>
-                    <div style="padding:14px 20px">
+                    <div style="padding:14px 20px;border-bottom:1px solid var(--border)">
                         <div class="muted" style="font-size:10px;text-transform:uppercase;margin-bottom:8px">By channel (7d / total)</div>
                         ${channelsList.map(ch => {
                             const v = s.byChannel[ch] || { total:0, week:0 };
                             if (v.total === 0) return '';
-                            return `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px solid var(--border)">
+                            return `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px">
                                 <span style="color:var(--text)">${h(ch)}</span>
                                 <span style="color:var(--text-muted)"><strong style="color:#fff">${v.week}</strong> / ${v.total}</span>
                             </div>`;
                         }).join('') || '<div class="muted" style="font-size:12px">No activity yet.</div>'}
+                    </div>
+                    <div style="padding:14px 20px">
+                        <div class="muted" style="font-size:10px;text-transform:uppercase;margin-bottom:10px">📋 ${h(s.profile.full_name.split(' ')[0])}'s recent activity</div>
+                        ${myEvents.length === 0 ? '<div class="muted" style="font-size:12px">Nothing yet.</div>' : myEvents.map(e => `
+                            <div class="panel-row" data-lead-id="${e.lead_id}" style="padding:8px 0;border-bottom:1px solid var(--border)">
+                                <div class="panel-row-main">
+                                    <div style="font-size:12px;color:var(--text);line-height:1.4">${e.text}</div>
+                                    <div class="panel-row-sub" style="margin-top:2px">${relTime(e.date)}</div>
+                                </div>
+                            </div>
+                        `).join('')}
                     </div>
                 </div>`;
             }).join('')}
