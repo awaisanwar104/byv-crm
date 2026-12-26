@@ -129,7 +129,7 @@ function navigateTo(view, channel = null) {
         pipeline: ['Pipeline', 'Drag leads across stages'],
         leads: currentChannelFilter ? channelTitles[currentChannelFilter] : ['All Leads', 'Your full prospect database across every channel'],
         followups: ['Follow-ups', 'Leads that need attention'],
-        analytics: ['Analytics', 'Team and channel performance']
+        analytics: ['Team', 'What each rep is doing — and what they are behind on']
     };
     const [title, subtitle] = titles[view] || ['', ''];
     $('#page-title').textContent = title;
@@ -579,7 +579,7 @@ async function renderFollowUps() {
 }
 
 // ================================================================
-// ANALYTICS (admin)
+// TEAM DASHBOARD (admin) — what each rep did
 // ================================================================
 async function renderAnalytics() {
     const container = $('#view-container');
@@ -587,61 +587,163 @@ async function renderAnalytics() {
     const { data: leads = [] } = await sb.from('leads').select('*');
     const { data: touches = [] } = await sb.from('touches').select('*');
 
-    const sevenAgo = new Date(Date.now() - 7*86400000).toISOString().slice(0,10);
-    const byRep = {};
-    (leads || []).forEach(l => {
-        const p = profilesCache[l.owner_id]; const name = p ? (p.full_name||p.username) : '—';
-        if (!byRep[name]) byRep[name] = { leads: 0, touches: 0, replies: 0, hot: 0, won: 0, touches7: 0 };
-        byRep[name].leads++;
-        if (l.stage === 'hot') byRep[name].hot++;
-        if (l.stage === 'won') byRep[name].won++;
-    });
-    (touches || []).forEach(t => {
-        const p = profilesCache[t.user_id]; const name = p ? (p.full_name||p.username) : '—';
-        if (!byRep[name]) byRep[name] = { leads: 0, touches: 0, replies: 0, hot: 0, won: 0, touches7: 0 };
-        byRep[name].touches++;
-        if (t.touch_date >= sevenAgo) byRep[name].touches7++;
-        if (['replied','positive'].includes(t.status)) byRep[name].replies++;
-    });
+    const t = today();
+    const ago = (n) => new Date(Date.now() - n*86400000).toISOString().slice(0,10);
 
-    const group = (arr, key) => {
-        const o = {};
-        arr.forEach(x => {
-            const k = key(x); if (!k) return;
-            if (!o[k]) o[k] = { total: 0, replies: 0 };
-            o[k].total++;
-            if (['replied','positive'].includes(x.status)) o[k].replies++;
+    // Group reps (every profile, including those with zero)
+    const reps = Object.values(profilesCache).sort((a,b)=>(a.full_name||'').localeCompare(b.full_name||''));
+
+    // Per-rep stats
+    const repStats = reps.map(r => {
+        const myLeads = leads.filter(l => l.owner_id === r.id);
+        const myTouches = touches.filter(x => x.user_id === r.id);
+        const byChannel = {};
+        myLeads.forEach(l => {
+            const s = l.source || 'Other';
+            if (!byChannel[s]) byChannel[s] = { total:0, today:0, week:0 };
+            byChannel[s].total++;
+            const d = l.created_at.slice(0,10);
+            if (d === t) byChannel[s].today++;
+            if (d >= ago(7)) byChannel[s].week++;
         });
-        return o;
-    };
-    const byChannel = group(touches || [], t => t.channel);
-    const bySource  = group(leads  || [], l => l.source);
+        // Instagram brands sitting past their action date (overdue for action)
+        const overdueIG = myLeads.filter(l => {
+            if (l.source !== 'Instagram') return false;
+            if (!['new','contacted','engaged'].includes(l.stage)) return false;
+            const base = (l.updated_at || l.created_at).slice(0,10);
+            const stepDays = l.stage === 'new' ? 1 : l.stage === 'contacted' ? 1 : 2;
+            return new Date(base).getTime() + stepDays*86400000 < new Date(t).getTime();
+        }).length;
+        // FB posts overdue to check (3+ days old, stage=new)
+        const overdueFB = myLeads.filter(l => l.source === 'Facebook Group' && l.stage === 'new' && (new Date(t) - new Date(l.created_at.slice(0,10)))/86400000 >= 3).length;
 
-    const table = (title, headers, rows) => `
-        <div class="panel" style="margin-bottom:16px">
-            <div class="panel-header"><h3>${title}</h3></div>
-            <div style="padding:0 0 8px">
-                <table class="data">
-                    <thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead>
-                    <tbody>${rows.length?rows.join(''):`<tr><td colspan="${headers.length}" class="empty">No data yet.</td></tr>`}</tbody>
-                </table>
+        return {
+            profile: r,
+            leadsTotal: myLeads.length,
+            leadsToday: myLeads.filter(l => l.created_at.slice(0,10) === t).length,
+            leadsWeek:  myLeads.filter(l => l.created_at.slice(0,10) >= ago(7)).length,
+            touchesTotal: myTouches.length,
+            touchesToday: myTouches.filter(x => x.touch_date === t).length,
+            touchesWeek:  myTouches.filter(x => x.touch_date >= ago(7)).length,
+            replies: myTouches.filter(x => ['replied','positive'].includes(x.status)).length,
+            hot: myLeads.filter(l => l.stage === 'hot').length,
+            won: myLeads.filter(l => l.stage === 'won').length,
+            byChannel,
+            overdueIG,
+            overdueFB
+        };
+    });
+
+    // Recent activity feed (last 25 events across reps)
+    const events = [];
+    leads.forEach(l => events.push({
+        type: 'lead_added', date: l.created_at,
+        user_id: l.owner_id,
+        text: `added ${l.source || 'lead'}: <strong>${h(l.business_name || l.contact_name || '—')}</strong>`,
+        lead_id: l.id
+    }));
+    touches.forEach(x => {
+        const lead = leads.find(l => l.id === x.lead_id);
+        events.push({
+            type: 'touch', date: x.created_at,
+            user_id: x.user_id,
+            text: `${h(x.channel)} touch on <strong>${h(lead ? lead.business_name : 'unknown')}</strong> — ${h(x.status)}`,
+            lead_id: x.lead_id
+        });
+    });
+    events.sort((a,b) => new Date(b.date) - new Date(a.date));
+    const recent = events.slice(0, 30);
+
+    // Channel totals (team-wide)
+    const channelTotals = {};
+    leads.forEach(l => {
+        const s = l.source || 'Other';
+        if (!channelTotals[s]) channelTotals[s] = 0;
+        channelTotals[s]++;
+    });
+
+    const channelsList = ['LinkedIn','Instagram','Facebook Group','Facebook','Cold Email List','Referral'];
+
+    container.innerHTML = `
+        <!-- Per-rep comparison cards -->
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:24px">
+            ${repStats.map(s => {
+                const rate = s.touchesTotal ? (100 * s.replies / s.touchesTotal).toFixed(0) : 0;
+                return `
+                <div class="panel" style="padding:0">
+                    <div style="padding:18px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px">
+                        <div class="user-avatar" style="width:40px;height:40px;font-size:14px">${initials(s.profile.full_name)}</div>
+                        <div style="flex:1;min-width:0">
+                            <div style="font-weight:700;color:#fff;font-size:15px">${h(s.profile.full_name)}</div>
+                            <div class="muted" style="font-size:11px;text-transform:capitalize">${h(s.profile.role)}</div>
+                        </div>
+                        ${s.overdueIG + s.overdueFB > 0 ? `<span class="chip" style="background:rgba(251,191,36,.15);color:var(--warning)">${s.overdueIG + s.overdueFB} overdue</span>` : ''}
+                    </div>
+                    <div style="padding:16px 20px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;border-bottom:1px solid var(--border)">
+                        <div><div class="stat-label" style="font-size:10px;margin-bottom:4px">Today</div><div style="font-size:22px;font-weight:700;color:#fff">${s.leadsToday + s.touchesToday}</div></div>
+                        <div><div class="stat-label" style="font-size:10px;margin-bottom:4px">7 days</div><div style="font-size:22px;font-weight:700;color:#fff">${s.leadsWeek + s.touchesWeek}</div></div>
+                        <div><div class="stat-label" style="font-size:10px;margin-bottom:4px">All time</div><div style="font-size:22px;font-weight:700;color:#fff">${s.leadsTotal + s.touchesTotal}</div></div>
+                    </div>
+                    <div style="padding:14px 20px;display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px;font-size:12px;border-bottom:1px solid var(--border)">
+                        <div><div class="muted" style="font-size:10px;text-transform:uppercase">Leads</div><div style="color:#fff;font-weight:600">${s.leadsTotal}</div></div>
+                        <div><div class="muted" style="font-size:10px;text-transform:uppercase">Touches</div><div style="color:#fff;font-weight:600">${s.touchesTotal}</div></div>
+                        <div><div class="muted" style="font-size:10px;text-transform:uppercase">Hot</div><div style="color:var(--danger);font-weight:600">${s.hot}</div></div>
+                        <div><div class="muted" style="font-size:10px;text-transform:uppercase">Won</div><div style="color:var(--success);font-weight:600">${s.won}</div></div>
+                    </div>
+                    <div style="padding:14px 20px">
+                        <div class="muted" style="font-size:10px;text-transform:uppercase;margin-bottom:8px">By channel (7d / total)</div>
+                        ${channelsList.map(ch => {
+                            const v = s.byChannel[ch] || { total:0, week:0 };
+                            if (v.total === 0) return '';
+                            return `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px solid var(--border)">
+                                <span style="color:var(--text)">${h(ch)}</span>
+                                <span style="color:var(--text-muted)"><strong style="color:#fff">${v.week}</strong> / ${v.total}</span>
+                            </div>`;
+                        }).join('') || '<div class="muted" style="font-size:12px">No activity yet.</div>'}
+                    </div>
+                </div>`;
+            }).join('')}
+        </div>
+
+        <!-- Overdue panel -->
+        ${repStats.some(s => s.overdueIG + s.overdueFB > 0) ? `
+            <div class="panel" style="margin-bottom:20px;border-color:var(--warning)">
+                <div class="panel-header"><h3 style="color:var(--warning)">⚠️ Reps with overdue actions</h3></div>
+                <div class="panel-body">
+                    ${repStats.filter(s => s.overdueIG + s.overdueFB > 0).map(s => `
+                        <div class="panel-row">
+                            <div class="panel-row-main">
+                                <div class="panel-row-title">${h(s.profile.full_name)}</div>
+                                <div class="panel-row-sub">
+                                    ${s.overdueIG > 0 ? `<span style="color:var(--warning)">${s.overdueIG} IG brands overdue</span>` : ''}
+                                    ${s.overdueIG && s.overdueFB ? ' · ' : ''}
+                                    ${s.overdueFB > 0 ? `<span style="color:var(--warning)">${s.overdueFB} FB posts ready to check</span>` : ''}
+                                </div>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
             </div>
-        </div>`;
+        ` : ''}
 
-    const repRows = Object.entries(byRep).sort((a,b)=>b[1].touches-a[1].touches).map(([n,v])=>{
-        const rate = v.touches ? (100*v.replies/v.touches).toFixed(1) : 0;
-        return `<tr><td><strong>${h(n)}</strong></td><td>${v.leads}</td><td>${v.touches7}</td><td>${v.touches}</td><td>${v.replies}</td><td>${rate}%</td><td>${v.hot}</td><td>${v.won}</td></tr>`;
-    });
-    const chRows = Object.entries(byChannel).sort((a,b)=>b[1].total-a[1].total).map(([k,v])=>{
-        const rate = v.total ? (100*v.replies/v.total).toFixed(1) : 0;
-        return `<tr><td>${h(k)}</td><td>${v.total}</td><td>${v.replies}</td><td>${rate}%</td></tr>`;
-    });
-    const srcRows = Object.entries(bySource).sort((a,b)=>b[1].total-a[1].total).map(([k,v])=>`<tr><td>${h(k)}</td><td>${v.total}</td></tr>`);
-
-    container.innerHTML =
-        table('Performance by rep', ['Rep','Leads','Touches (7d)','Touches total','Replies','Reply rate','Hot','Won'], repRows) +
-        table('By outreach channel', ['Channel','Touches','Replies','Reply rate'], chRows) +
-        table('By lead source', ['Source','Leads'], srcRows);
+        <!-- Activity feed -->
+        <div class="panel">
+            <div class="panel-header"><h3>📨 Recent team activity</h3><span class="muted" style="font-size:12px">${events.length} total events</span></div>
+            <div class="panel-body" style="max-height:500px">
+                ${recent.length === 0 ? '<div class="panel-empty">No activity yet.</div>' : recent.map(e => {
+                    const p = profilesCache[e.user_id]; const name = p ? (p.full_name||p.username) : '—';
+                    return `<div class="panel-row" data-lead-id="${e.lead_id}">
+                        <div class="user-avatar" style="width:28px;height:28px;font-size:11px">${initials(name)}</div>
+                        <div class="panel-row-main">
+                            <div class="panel-row-title" style="font-weight:500"><strong style="color:#fff">${h(name)}</strong> ${e.text}</div>
+                            <div class="panel-row-sub">${relTime(e.date)}</div>
+                        </div>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>
+    `;
+    $$('.panel-row[data-lead-id]').forEach(r => r.addEventListener('click', () => openLeadDrawer(parseInt(r.dataset.leadId))));
 }
 
 // ================================================================
