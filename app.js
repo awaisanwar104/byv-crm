@@ -247,6 +247,64 @@ function touchRowHtml(t, leads) {
 // PIPELINE (KANBAN)
 // ================================================================
 let pipelineChannelFilter = '';
+
+// Per-channel stage labels. DB stage stays generic; UI relabels based on filter.
+const STAGE_LABELS = {
+    'Instagram': {
+        new:       'Day 1 · Followed',
+        contacted: 'Day 2 · Liked posts',
+        engaged:   'Day 3 · Pitched',
+        hot:       'Day 4 · Replied 🔥',
+        won:       'Closed 🎉',
+        lost:      'Not interested'
+    },
+    'Facebook Group': {
+        new:       'Day 1 · Post shared',
+        contacted: 'Day 2 · Comments checked',
+        engaged:   'Day 3 · Pitched',
+        hot:       'Day 4 · Replied 🔥',
+        won:       'Closed 🎉',
+        lost:      'No interest'
+    },
+    'LinkedIn': {
+        new:       'Added',
+        contacted: 'Connected / followed',
+        engaged:   'Emailed / messaged',
+        hot:       'Replied 🔥',
+        won:       'Closed 🎉',
+        lost:      'Not interested'
+    },
+    'Facebook': {
+        new:       'Page found',
+        contacted: 'Engaged with page',
+        engaged:   'Messaged',
+        hot:       'Replied 🔥',
+        won:       'Closed 🎉',
+        lost:      'Not interested'
+    },
+    'Cold Email List': {
+        new:       'In list',
+        contacted: 'Email sent',
+        engaged:   'Follow-up sent',
+        hot:       'Replied 🔥',
+        won:       'Closed 🎉',
+        lost:      'Bounced / dead'
+    },
+    'Referral': {
+        new:       'Received',
+        contacted: 'Introduced',
+        engaged:   'Pitched',
+        hot:       'Replied 🔥',
+        won:       'Closed 🎉',
+        lost:      'Not interested'
+    }
+};
+const defaultStageLabels = {
+    new: 'New', contacted: 'Contacted', engaged: 'Engaged',
+    hot: 'Hot', won: 'Won', lost: 'Lost'
+};
+const labelFor = (channel, stage) => (STAGE_LABELS[channel] || defaultStageLabels)[stage] || stage;
+
 async function renderPipeline() {
     const container = $('#view-container');
     container.innerHTML = '<p class="muted">Loading…</p>';
@@ -256,19 +314,29 @@ async function renderPipeline() {
     const byStage = Object.fromEntries(STAGES.map(s => [s, []]));
     (leads || []).forEach(l => (byStage[l.stage] || byStage.new).push(l));
 
+    const flowHint = {
+        'Instagram':     '📷 Follow → Like posts → Pitch → Watch for reply',
+        'Facebook Group':'👥 Post → Check comments → Pitch → Watch for reply',
+        'LinkedIn':      '💼 Add → Connect → Email → Reply',
+        'Facebook':      '📘 Find page → Engage → Message → Reply',
+        'Cold Email List':'📧 List → Send → Follow up → Reply',
+        'Referral':      '🤝 Received → Introduce → Pitch → Reply'
+    };
+
     container.innerHTML = `
-    <div style="margin-bottom:16px;display:flex;gap:10px;align-items:center">
+    <div style="margin-bottom:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
         <label class="muted" style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.05em">Channel:</label>
-        <select id="pipe-channel" style="padding:7px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:#fff">
-            <option value="">All channels</option>
+        <select id="pipe-channel" style="padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:rgba(0,0,0,.25);color:var(--text)">
+            <option value="">All channels (generic stages)</option>
             ${SOURCES.map(s=>`<option ${pipelineChannelFilter===s?'selected':''}>${s}</option>`).join('')}
         </select>
+        ${pipelineChannelFilter && flowHint[pipelineChannelFilter] ? `<span class="muted" style="font-size:12px">${flowHint[pipelineChannelFilter]}</span>` : ''}
     </div>
     <div class="kanban">
         ${STAGES.map(stage => `
             <div class="kanban-col" data-stage="${stage}" ondragover="event.preventDefault()" ondrop="window.onKanbanDrop(event,'${stage}')">
                 <div class="kanban-col-header">
-                    <div class="kanban-col-title">${stage}</div>
+                    <div class="kanban-col-title">${h(labelFor(pipelineChannelFilter, stage))}</div>
                     <div class="kanban-col-count">${byStage[stage].length}</div>
                 </div>
                 ${byStage[stage].map(l => `
@@ -278,7 +346,7 @@ async function renderPipeline() {
                         <div class="kanban-card-sub">${h(l.contact_name || l.email || '—')}</div>
                         <div class="kanban-card-meta">
                             ${l.offer ? `<span class="chip">${h(l.offer)}</span>` : ''}
-                            ${l.source ? `<span class="chip">${h(l.source)}</span>` : ''}
+                            ${!pipelineChannelFilter && l.source ? `<span class="chip">${h(l.source)}</span>` : ''}
                             ${l.priority === 'high' ? `<span class="chip priority-high">High priority</span>` : ''}
                         </div>
                     </div>
