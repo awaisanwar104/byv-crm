@@ -229,28 +229,47 @@ input, select, textarea { font-family: inherit; font-size: 14px; color: var(--te
 .panel-row-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ========== PIPELINE (KANBAN) ========== */
-.kanban-wrap { position: relative; }
-.kanban { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 14px; scroll-behavior: smooth; scroll-snap-type: x proximity; }
-.kanban > .kanban-col { scroll-snap-align: start; }
-/* Thicker, visible horizontal scrollbar */
-.kanban::-webkit-scrollbar { height: 12px; }
-.kanban::-webkit-scrollbar-track { background: rgba(255,255,255,.03); border-radius: 6px; }
-.kanban::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; }
-.kanban::-webkit-scrollbar-thumb:hover { background: var(--primary); }
-/* Edge arrow buttons */
+.kanban-wrap { position: relative; margin: 0 -8px; }
+.kanban {
+    display: flex; gap: 12px;
+    overflow-x: auto; overflow-y: hidden;
+    padding: 0 8px 18px;
+    scroll-behavior: smooth;
+    cursor: grab;
+    user-select: none;
+    -webkit-overflow-scrolling: touch;
+}
+.kanban.grabbing { cursor: grabbing; }
+/* Narrower cards so more fit on screen at once */
+.kanban-col { flex: 0 0 240px; }
+/* Visible horizontal scrollbar */
+.kanban::-webkit-scrollbar { height: 14px; }
+.kanban::-webkit-scrollbar-track { background: rgba(255,255,255,.04); border-radius: 7px; margin: 0 8px; }
+.kanban::-webkit-scrollbar-thumb { background: var(--primary); border-radius: 7px; border: 3px solid var(--bg); }
+.kanban::-webkit-scrollbar-thumb:hover { background: var(--primary-dark); }
+/* Floating arrow buttons — always visible */
 .kanban-arrow {
-    position: absolute; top: 50%; transform: translateY(-50%);
-    width: 36px; height: 36px; border-radius: 50%;
+    position: absolute; top: 40%; transform: translateY(-50%);
+    width: 42px; height: 42px; border-radius: 50%;
     background: var(--primary); color: #fff;
     display: flex; align-items: center; justify-content: center;
-    cursor: pointer; z-index: 5;
-    box-shadow: 0 4px 16px rgba(139,92,246,.5);
-    font-size: 18px; font-weight: 700; user-select: none;
-    transition: transform .12s;
+    cursor: pointer; z-index: 10;
+    box-shadow: 0 6px 20px rgba(139,92,246,.6);
+    font-size: 22px; font-weight: 700; user-select: none;
+    transition: transform .12s, opacity .2s;
+    border: 2px solid var(--bg);
 }
-.kanban-arrow:hover { transform: translateY(-50%) scale(1.1); }
-.kanban-arrow.left { left: -6px; }
-.kanban-arrow.right { right: -6px; }
+.kanban-arrow:hover { transform: translateY(-50%) scale(1.15); background: var(--primary-dark); }
+.kanban-arrow.left  { left: 4px; }
+.kanban-arrow.right { right: 4px; }
+.kanban-arrow.hidden { opacity: 0; pointer-events: none; }
+/* Scroll indicator */
+.kanban-progress {
+    position: absolute; top: -6px; left: 0; right: 0;
+    height: 3px; background: rgba(255,255,255,.05); border-radius: 2px;
+    overflow: hidden;
+}
+.kanban-progress-bar { height: 100%; background: linear-gradient(90deg, var(--primary), #ec4899); border-radius: 2px; transition: width .2s; }
 .kanban-col {
     flex: 0 0 290px;
     background: rgba(0,0,0,.2);

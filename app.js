@@ -333,6 +333,7 @@ async function renderPipeline() {
         ${pipelineChannelFilter && flowHint[pipelineChannelFilter] ? `<span class="muted" style="font-size:12px">${flowHint[pipelineChannelFilter]}</span>` : ''}
     </div>
     <div class="kanban-wrap">
+        <div class="kanban-progress"><div class="kanban-progress-bar" id="kanban-progress"></div></div>
         <div class="kanban-arrow left" id="kanban-left" title="Scroll left">‹</div>
         <div class="kanban" id="kanban-scroll">
             ${STAGES.map(stage => `
@@ -361,27 +362,63 @@ async function renderPipeline() {
     $$('.kanban-card').forEach(c => c.addEventListener('click', () => openLeadDrawer(parseInt(c.dataset.leadId))));
     $('#pipe-channel').addEventListener('change', (e) => { pipelineChannelFilter = e.target.value; renderPipeline(); });
 
-    // Horizontal scroll: arrows, mouse wheel, keyboard
+    // ===== Horizontal scroll: arrows, wheel, drag, progress =====
     const scroller = $('#kanban-scroll');
-    const colWidth = 304; // ~kanban-col width + gap
-    $('#kanban-left').addEventListener('click', () => scroller.scrollBy({ left: -colWidth, behavior: 'smooth' }));
-    $('#kanban-right').addEventListener('click', () => scroller.scrollBy({ left: colWidth, behavior: 'smooth' }));
-    // Mouse wheel on empty space scrolls horizontally
+    const leftArr  = $('#kanban-left');
+    const rightArr = $('#kanban-right');
+    const progress = $('#kanban-progress');
+    const colWidth = 252; // kanban-col width + gap
+
+    const updateUI = () => {
+        const max = scroller.scrollWidth - scroller.clientWidth;
+        if (max <= 0) {
+            leftArr.classList.add('hidden');
+            rightArr.classList.add('hidden');
+            progress.style.width = '100%';
+            return;
+        }
+        leftArr.classList.toggle('hidden',  scroller.scrollLeft <= 4);
+        rightArr.classList.toggle('hidden', scroller.scrollLeft >= max - 4);
+        progress.style.width = Math.min(100, 100 * (scroller.scrollLeft + scroller.clientWidth) / scroller.scrollWidth) + '%';
+    };
+
+    leftArr.addEventListener('click', () => scroller.scrollBy({ left: -colWidth, behavior: 'smooth' }));
+    rightArr.addEventListener('click', () => scroller.scrollBy({ left:  colWidth, behavior: 'smooth' }));
+
+    // Mouse wheel (vertical becomes horizontal)
     scroller.addEventListener('wheel', (e) => {
-        if (e.deltaY === 0) return;
-        // Only hijack when scrolling vertically (not already horizontal)
         if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
             e.preventDefault();
             scroller.scrollLeft += e.deltaY;
         }
     }, { passive: false });
-    // Hide arrows at ends
-    const updateArrows = () => {
-        $('#kanban-left').style.opacity  = scroller.scrollLeft > 10 ? '1' : '0.3';
-        $('#kanban-right').style.opacity = (scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 10) ? '1' : '0.3';
-    };
-    scroller.addEventListener('scroll', updateArrows);
-    updateArrows();
+
+    // Click-and-drag to pan (desktop) — ignore drags on cards so DnD still works
+    let isDown = false, startX = 0, startScroll = 0, dragged = false;
+    scroller.addEventListener('mousedown', (e) => {
+        if (e.target.closest('.kanban-card')) return; // let card drag work
+        isDown = true; dragged = false;
+        startX = e.pageX; startScroll = scroller.scrollLeft;
+        scroller.classList.add('grabbing');
+    });
+    window.addEventListener('mouseup', () => { isDown = false; scroller.classList.remove('grabbing'); });
+    window.addEventListener('mousemove', (e) => {
+        if (!isDown) return;
+        const dx = e.pageX - startX;
+        if (Math.abs(dx) > 3) dragged = true;
+        scroller.scrollLeft = startScroll - dx;
+    });
+
+    // Keyboard arrows when kanban has focus
+    scroller.tabIndex = 0;
+    scroller.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') { e.preventDefault(); scroller.scrollBy({ left: colWidth, behavior: 'smooth' }); }
+        if (e.key === 'ArrowLeft')  { e.preventDefault(); scroller.scrollBy({ left: -colWidth, behavior: 'smooth' }); }
+    });
+
+    scroller.addEventListener('scroll', updateUI);
+    window.addEventListener('resize', updateUI);
+    setTimeout(updateUI, 50);
 }
 
 window.onKanbanDrop = async (e, newStage) => {
