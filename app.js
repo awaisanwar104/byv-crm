@@ -332,30 +332,56 @@ async function renderPipeline() {
         </select>
         ${pipelineChannelFilter && flowHint[pipelineChannelFilter] ? `<span class="muted" style="font-size:12px">${flowHint[pipelineChannelFilter]}</span>` : ''}
     </div>
-    <div class="kanban">
-        ${STAGES.map(stage => `
-            <div class="kanban-col" data-stage="${stage}" ondragover="event.preventDefault()" ondrop="window.onKanbanDrop(event,'${stage}')">
-                <div class="kanban-col-header">
-                    <div class="kanban-col-title">${h(labelFor(pipelineChannelFilter, stage))}</div>
-                    <div class="kanban-col-count">${byStage[stage].length}</div>
-                </div>
-                ${byStage[stage].map(l => `
-                    <div class="kanban-card stage-${h(l.stage)}" draggable="true" data-lead-id="${l.id}"
-                         ondragstart="event.dataTransfer.setData('text', ${l.id})">
-                        <div class="kanban-card-title">${h(l.business_name)}</div>
-                        <div class="kanban-card-sub">${h(l.contact_name || l.email || '—')}</div>
-                        <div class="kanban-card-meta">
-                            ${l.offer ? `<span class="chip">${h(l.offer)}</span>` : ''}
-                            ${!pipelineChannelFilter && l.source ? `<span class="chip">${h(l.source)}</span>` : ''}
-                            ${l.priority === 'high' ? `<span class="chip priority-high">High priority</span>` : ''}
-                        </div>
+    <div class="kanban-wrap">
+        <div class="kanban-arrow left" id="kanban-left" title="Scroll left">‹</div>
+        <div class="kanban" id="kanban-scroll">
+            ${STAGES.map(stage => `
+                <div class="kanban-col" data-stage="${stage}" ondragover="event.preventDefault()" ondrop="window.onKanbanDrop(event,'${stage}')">
+                    <div class="kanban-col-header">
+                        <div class="kanban-col-title">${h(labelFor(pipelineChannelFilter, stage))}</div>
+                        <div class="kanban-col-count">${byStage[stage].length}</div>
                     </div>
-                `).join('') || '<div class="panel-empty" style="padding:20px 8px;font-size:12px">Drop leads here</div>'}
-            </div>
-        `).join('')}
+                    ${byStage[stage].map(l => `
+                        <div class="kanban-card stage-${h(l.stage)}" draggable="true" data-lead-id="${l.id}"
+                             ondragstart="event.dataTransfer.setData('text', ${l.id})">
+                            <div class="kanban-card-title">${h(l.business_name)}</div>
+                            <div class="kanban-card-sub">${h(l.contact_name || l.email || '—')}</div>
+                            <div class="kanban-card-meta">
+                                ${l.offer ? `<span class="chip">${h(l.offer)}</span>` : ''}
+                                ${!pipelineChannelFilter && l.source ? `<span class="chip">${h(l.source)}</span>` : ''}
+                                ${l.priority === 'high' ? `<span class="chip priority-high">High priority</span>` : ''}
+                            </div>
+                        </div>
+                    `).join('') || '<div class="panel-empty" style="padding:20px 8px;font-size:12px">Drop leads here</div>'}
+                </div>
+            `).join('')}
+        </div>
+        <div class="kanban-arrow right" id="kanban-right" title="Scroll right">›</div>
     </div>`;
     $$('.kanban-card').forEach(c => c.addEventListener('click', () => openLeadDrawer(parseInt(c.dataset.leadId))));
     $('#pipe-channel').addEventListener('change', (e) => { pipelineChannelFilter = e.target.value; renderPipeline(); });
+
+    // Horizontal scroll: arrows, mouse wheel, keyboard
+    const scroller = $('#kanban-scroll');
+    const colWidth = 304; // ~kanban-col width + gap
+    $('#kanban-left').addEventListener('click', () => scroller.scrollBy({ left: -colWidth, behavior: 'smooth' }));
+    $('#kanban-right').addEventListener('click', () => scroller.scrollBy({ left: colWidth, behavior: 'smooth' }));
+    // Mouse wheel on empty space scrolls horizontally
+    scroller.addEventListener('wheel', (e) => {
+        if (e.deltaY === 0) return;
+        // Only hijack when scrolling vertically (not already horizontal)
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            e.preventDefault();
+            scroller.scrollLeft += e.deltaY;
+        }
+    }, { passive: false });
+    // Hide arrows at ends
+    const updateArrows = () => {
+        $('#kanban-left').style.opacity  = scroller.scrollLeft > 10 ? '1' : '0.3';
+        $('#kanban-right').style.opacity = (scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 10) ? '1' : '0.3';
+    };
+    scroller.addEventListener('scroll', updateArrows);
+    updateArrows();
 }
 
 window.onKanbanDrop = async (e, newStage) => {
